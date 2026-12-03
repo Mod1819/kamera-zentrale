@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.4.1 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.7.0 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -68,7 +68,7 @@ function parseAt(at) {
 }
 function pickClip(clips, at) {
   const t = typeof at === "number" ? at : parseAt(at);
-  const list = (clips || []).map((c) => ({ c, t: new Date(c.time).getTime() })).filter((x) => !isNaN(x.t));
+  const list = (clips || []).filter((c) => c.source !== "verbund").map((c) => ({ c, t: new Date(c.time).getTime() })).filter((x) => !isNaN(x.t));
   const cands = list.filter((x) => x.t >= t - AT_BEFORE_MS && x.t <= t + AT_AFTER_MS);
   if (cands.length) return { state: "play", clip: cands.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a)).c };
   const newest = Math.max(-Infinity, ...list.map((x) => x.t));
@@ -90,6 +90,7 @@ const GROUP_SUGGESTION = {
   kind: "group", name: "Garten-Licht-Verbund", members: ["light.garten_light", "light.garten_scheinwerfer"],
   followers: [], triggers: [], hold_seconds: 0, only_dark: false, enabled: true,
 };
+const RECORD_SUGGESTION = { kind: "record", name: "Alle Kameras nehmen gemeinsam auf", duration_seconds: 40, lookback_seconds: 0, enabled: true };
 const OLD_LINK_NAME = "Ring Garten-Licht → TrackMix-Scheinwerfer";
 const GROUP_KEYS = { members: ["light", "switch"], followers: ["light", "switch", "siren"], triggers: ["binary_sensor", "event"] };
 const GROUP_TITLES = { members: "Mitglieder (schalten sich gegenseitig)", followers: "Zusatzgeräte (laufen nur mit)", triggers: "Zusätzliche Auslöser (optional)" };
@@ -266,12 +267,13 @@ class KameraZentralePanel extends HTMLElement {
 
   _atStop() { this._atDone(); this._at = null; }
 
-  async _play(filename) {
+  async _play(filename, source = "ftp") {
     try {
-      const path = `/api/${DOMAIN}/clip/${encodeURIComponent(this._clips.folder)}/${encodeURIComponent(filename)}`;
+      const path = `/api/${DOMAIN}/clip/${encodeURIComponent(this._clips.folder)}/${encodeURIComponent(filename)}${source === "verbund" ? "?source=verbund" : ""}`;
       const signed = await this._hass.callWS({ type: "auth/sign_path", path });
       this._clipSrc = signed.path;
       this._clipName = filename;
+      this._clipSource = source;
     } catch (e) {
       this._clipSrc = "";
       this._error = e.message || String(e);
@@ -506,7 +508,12 @@ class KameraZentralePanel extends HTMLElement {
         <div class="in"><button class="btn-pill" data-group-sug>Anlegen</button></div></div></div></div>` : "";
     const chooser = this._choose ? `<div class="backdrop" data-choose-cancel></div><div class="sheet" role="dialog" aria-label="Neu">
       <h2>Neu anlegen</h2><div class="sheet-btns"><button class="btn-pill" data-new-kind="link">Kopplung (Wenn → Dann)</button>
-      <button class="btn-pill" data-new-kind="group">Licht-Verbund</button></div></div>` : "";
+      <button class="btn-pill" data-new-kind="group">Licht-Verbund</button>
+      <button class="btn-pill" data-new-kind="record">Aufnahme-Verbund (Kameras nehmen gemeinsam auf)</button></div></div>` : "";
+    const cams = this._cameras || [];
+    const rsug = admin && cams.length >= 2 && !L.rules.some((r) => r.kind === "record")
+      ? `<div class="section"><h3>Vorschlag</h3><div class="ctrls"><div class="ctrl"><label>${esc(RECORD_SUGGESTION.name)}</label>
+        <div class="in"><button class="btn-pill" data-rec-sug>Anlegen</button></div></div></div></div>` : "";
     const rows = L.rules.map((r) => {
       if (r.kind === "group") {
         const names = (l) => l.map((t) => this._fname(t)).join(", ");
@@ -514,6 +521,16 @@ class KameraZentralePanel extends HTMLElement {
         return `<div class="ctrl rule"><label><b>${esc(r.name)}${r.active ? ` <span class="dot on" title="aktiv"></span> <small>aktiv</small>` : ""}</b>
           <span class="muted rule-sub">Verbund: ${esc(r.members.map((t) => this._fname(t)).join(" ⇄ "))}${r.followers.length ? ` (+ ${esc(names(r.followers))})` : ""}</span>
           <span class="hint">${esc(info)}</span></label><div class="in">
+          <label class="toggle-wrap"><input type="checkbox" class="toggle" data-rule-en="${esc(r.id)}"${r.enabled ? " checked" : ""}${admin ? "" : " disabled"}><div class="toggle-track"></div></label>
+          ${admin ? `<button class="icon-btn" data-rule-edit="${esc(r.id)}" aria-label="Bearbeiten"><ha-icon icon="mdi:pencil"></ha-icon></button>
+          <button class="icon-btn" data-rule-del="${esc(r.id)}" aria-label="Löschen"><ha-icon icon="mdi:delete"></ha-icon></button>` : ""}</div></div>`;
+      }
+      if (r.kind === "record") {
+        const cn = (id) => { const c = (this._cameras || []).find((x) => x.id === id); return c ? c.name : id; };
+        const info = `${r.duration_seconds} s${r.lookback_seconds ? ` · Vorlauf ${r.lookback_seconds} s` : ""} · ${r.last_trigger ? `zuletzt ${fmtTime(r.last_trigger)}` : "noch nicht ausgelöst"}`;
+        return `<div class="ctrl rule"><label><b>${esc(r.name)}</b>
+          <span class="muted rule-sub">Aufnahme-Verbund: ${esc(r.cameras.map(cn).join(" ⇄ "))}</span>
+          <span class="hint">${esc(info)}</span>${r.last_error ? `<span class="hint err">${esc(r.last_error)}</span>` : ""}</label><div class="in">
           <label class="toggle-wrap"><input type="checkbox" class="toggle" data-rule-en="${esc(r.id)}"${r.enabled ? " checked" : ""}${admin ? "" : " disabled"}><div class="toggle-track"></div></label>
           ${admin ? `<button class="icon-btn" data-rule-edit="${esc(r.id)}" aria-label="Bearbeiten"><ha-icon icon="mdi:pencil"></ha-icon></button>
           <button class="icon-btn" data-rule-del="${esc(r.id)}" aria-label="Löschen"><ha-icon icon="mdi:delete"></ha-icon></button>` : ""}</div></div>`;
@@ -526,7 +543,8 @@ class KameraZentralePanel extends HTMLElement {
         <button class="icon-btn" data-rule-del="${esc(r.id)}" aria-label="Löschen"><ha-icon icon="mdi:delete"></ha-icon></button>` : ""}</div></div>`;
     }).join("");
     const list = L.rules.length ? `<div class="ctrls">${rows}</div>` : `<p class="muted">Noch keine Kopplungen.</p>`;
-    return `${head}${sug}${gsug}${list}${chooser}${this._sheet ? (this._sheet.kind === "group" ? this._groupSheetHtml() : this._sheetHtml()) : ""}`;
+    const sheet = !this._sheet ? "" : this._sheet.kind === "record" ? this._recordSheetHtml() : this._sheet.kind === "group" ? this._groupSheetHtml() : this._sheetHtml();
+    return `${head}${sug}${gsug}${rsug}${list}${chooser}${sheet}`;
   }
 
   /** Auswahlzeilen für Auslöser (kind="trig") oder Ziele (kind="tgt"), gefiltert nach Suchtext. */
@@ -606,7 +624,28 @@ class KameraZentralePanel extends HTMLElement {
     </div>`;
   }
 
+  _recordSheetHtml() {
+    const d = this._sheet;
+    const rows = (this._cameras || []).map((c) => `<div class="pick-row" data-rpick="${esc(c.id)}"><span>${esc(c.name)}</span><span class="chk">${d.cameras.includes(c.id) ? "✓" : ""}</span></div>`).join("");
+    return `<div class="backdrop" data-sh-cancel></div><div class="sheet" role="dialog" aria-label="Aufnahme-Verbund">
+      <h2>${d.id ? "Aufnahme-Verbund bearbeiten" : "Neuer Aufnahme-Verbund"}</h2>
+      <label class="fld">Name<input type="text" class="txt" data-sh="name" maxlength="60" value="${esc(d.name)}"></label>
+      <h3>Kameras (mind. 2)</h3><div class="pick">${rows}</div>
+      <p class="hint">Löst der Clip-Auslöser einer Kamera aus, nehmen alle anderen Kameras dieses Verbunds auf.</p>
+      <h3>Aufnahme</h3>
+      <div class="ctrls"><div class="ctrl"><label>Dauer</label><div class="in"><input type="range" class="slider" min="10" max="300" step="5" value="${d.duration_seconds}" data-sh="dur"><span class="val" id="sh-dur-val">${d.duration_seconds} s</span></div></div>
+      <div class="ctrl"><label>Vorlauf</label><div class="in"><input type="range" class="slider" min="0" max="10" step="1" value="${d.lookback_seconds}" data-sh="look"><span class="val" id="sh-look-val">${d.lookback_seconds} s</span></div></div></div>
+      <div class="sheet-btns"><span class="grow"></span>
+        <button class="btn-pill ghost" data-sh-cancel>Abbrechen</button><button class="btn-pill" data-sh-save>Speichern</button></div>
+    </div>`;
+  }
+
   _sheetOpen(rule, kind = "link") {
+    if (kind === "record" || (rule && rule.kind === "record")) {
+      this._sheet = rule ? { ...rule, cameras: [...rule.cameras] }
+        : { kind: "record", name: "", cameras: [], duration_seconds: 40, lookback_seconds: 0, enabled: true };
+      return this._linksRender();
+    }
     if (kind === "group" || (rule && rule.kind === "group")) {
       this._sheet = rule ? { ...rule, members: [...rule.members], followers: [...rule.followers], triggers: [...rule.triggers] }
         : { kind: "group", name: "", members: [], followers: [], triggers: [], hold_seconds: 0, only_dark: false, enabled: true };
@@ -623,6 +662,14 @@ class KameraZentralePanel extends HTMLElement {
     const d = this._sheet;
     const name = d.name.trim();
     if (!name) return this._toast("Bitte einen Namen eingeben.");
+    if (d.kind === "record") {
+      if (d.cameras.length < 2) return this._toast("Mindestens 2 Kameras wählen.");
+      const r = { kind: "record", name, enabled: d.enabled, cameras: d.cameras,
+        duration_seconds: Math.round(d.duration_seconds), lookback_seconds: Math.round(d.lookback_seconds) };
+      if (d.id) r.id = d.id;
+      if (await this._linkCall("save", { rule: r })) { this._sheet = null; this._loadLinks(false); }
+      return;
+    }
     if (d.kind === "group") {
       if (!(d.members.length >= 2 || (d.members.length && d.triggers.length))) return this._toast("Mindestens 2 Mitglieder (oder 1 Mitglied + 1 Auslöser) wählen.");
       const g = { kind: "group", name, enabled: d.enabled, members: d.members, followers: d.followers, triggers: d.triggers,
@@ -644,6 +691,10 @@ class KameraZentralePanel extends HTMLElement {
     $("[data-rule-new]", (el) => el.addEventListener("click", () => { this._choose = true; this._linksRender(); }));
     $("[data-choose-cancel]", (el) => el.addEventListener("click", () => { this._choose = false; this._linksRender(); }));
     $("[data-new-kind]", (el) => el.addEventListener("click", () => { this._choose = false; this._sheetOpen(null, el.dataset.newKind); }));
+    $("[data-rec-sug]", (el) => el.addEventListener("click", async () => {
+      const cameras = (this._cameras || []).map((c) => c.id);
+      if (await this._linkCall("save", { rule: { ...RECORD_SUGGESTION, cameras } })) this._loadLinks(false);
+    }));
     $("[data-group-sug]", async (el) => el.addEventListener("click", async () => {
       if (!(await this._linkCall("save", { rule: GROUP_SUGGESTION }))) return;
       const old = this._links.rules.find((r) => r.kind !== "group" && r.enabled && r.name === OLD_LINK_NAME);
@@ -661,7 +712,7 @@ class KameraZentralePanel extends HTMLElement {
     $("[data-rule-en]", (el) => el.addEventListener("change", async () => {
       const r = this._links.rules.find((x) => x.id === el.dataset.ruleEn);
       if (!r) return;
-      const { active, ...rest } = r; // active ist nur Anzeige
+      const { active, last_trigger, last_error, ...rest } = r; // nur Anzeige
       const ok = await this._linkCall("save", { rule: { ...rest, enabled: el.checked } });
       if (ok) this._loadLinks(false); else el.checked = !el.checked;
     }));
@@ -672,6 +723,18 @@ class KameraZentralePanel extends HTMLElement {
     if (!d) return;
     const val = (k) => root.querySelector(`[data-sh="${k}"]`);
     val("name").addEventListener("input", (ev) => { d.name = ev.target.value; });
+    if (d.kind === "record") {
+      val("dur").addEventListener("input", (ev) => { d.duration_seconds = Number(ev.target.value); root.getElementById("sh-dur-val").textContent = `${ev.target.value} s`; });
+      val("look").addEventListener("input", (ev) => { d.lookback_seconds = Number(ev.target.value); root.getElementById("sh-look-val").textContent = `${ev.target.value} s`; });
+      $("[data-sh-cancel]", (el) => el.addEventListener("click", () => { this._sheet = null; this._linksRender(); }));
+      $("[data-sh-save]", (el) => el.addEventListener("click", () => this._sheetSave()));
+      $("[data-rpick]", (el) => el.addEventListener("click", () => {
+        const id = el.dataset.rpick;
+        d.cameras = d.cameras.includes(id) ? d.cameras.filter((x) => x !== id) : [...d.cameras, id];
+        this._linksRender();
+      }));
+      return;
+    }
     const grp = d.kind === "group";
     (grp ? Object.keys(GROUP_KEYS) : ["trig", "tgt"]).forEach((k) => val(`q-${k}`).addEventListener("input", (ev) => {
       this._sheetQ[k] = ev.target.value;
@@ -825,7 +888,11 @@ class KameraZentralePanel extends HTMLElement {
     const sortBar = c.clips.length ? `<div class="seg sort-seg"><button class="${oldest ? "" : "act"}" data-sort="new">Neueste zuerst</button><button class="${oldest ? "act" : ""}" data-sort="old">Älteste zuerst</button></div>` : "";
     const list = c.clips.length
       ? days.map((day) => {
-        const clips = grouped[day].map((x) => `<li class="${x.filename === this._clipName ? "act" : ""}" data-clip="${esc(x.filename)}"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span><span class="file">${esc(x.filename)}</span></li>`).join("");
+        const clips = grouped[day].map((x) => {
+          const src = x.source || "ftp";
+          const badge = src === "verbund" ? `<span class="badge"><ha-icon icon="mdi:link-variant"></ha-icon>Verbund</span>` : "";
+          return `<li class="${x.filename === this._clipName && src === (this._clipSource || "ftp") ? "act" : ""}" data-clip="${esc(x.filename)}" data-src="${src}"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span>${badge}<span class="file">${esc(x.filename)}</span></li>`;
+        }).join("");
         return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${clips}</ul></div>`;
       }).join("")
       : `<p class="muted">Keine Aufnahmen.</p>`;
@@ -952,7 +1019,7 @@ class KameraZentralePanel extends HTMLElement {
     }));
     this._ptzBind(root);
     $("[data-det]", (el) => el.addEventListener("change", () => this._detSet(el)));
-    $("[data-clip]", (el) => el.addEventListener("click", () => this._play(el.dataset.clip)));
+    $("[data-clip]", (el) => el.addEventListener("click", () => this._play(el.dataset.clip, el.dataset.src)));
     $("[data-sort]", (el) => el.addEventListener("click", () => { try { localStorage.setItem("kz_sort", el.dataset.sort); } catch (e) { /* egal */ } this._render(); }));
     $("[data-close-modal]", (el) => el.addEventListener("click", () => { this._clipSrc = ""; this._clipName = ""; this._clipNote = ""; this._render(); }));
     $("[data-at-cancel]", (el) => el.addEventListener("click", () => { this._atStop(); this._render(); }));
@@ -1402,6 +1469,9 @@ const STYLE = `
   .rule { align-items: center; }
   .rule > label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .rule-sub { overflow-wrap: anywhere; }
+  .badge { display: inline-flex; align-items: center; gap: 2px; margin-left: 8px; padding: 1px 8px; border-radius: 10px; font-size: 0.7em; background: rgba(0, 0, 0, 0.08); }
+  .badge ha-icon { --mdc-icon-size: 12px; }
+  .clips-list li.act .badge { background: rgba(255, 255, 255, 0.25); }
   .rule .in { flex-shrink: 0; gap: 4px; }
   .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 900; animation: fadeIn 150ms ease; }
   .sheet {

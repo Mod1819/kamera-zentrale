@@ -18,7 +18,8 @@
       "init": {
         "title": "Camera Center",
         "data": {
-          "clip_base_url": "Clip storage base URL"
+          "clip_base_url": "Clip storage base URL",
+          "keep_days": "Keep linked recordings (days)"
         }
       }
     }

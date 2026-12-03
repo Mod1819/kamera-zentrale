@@ -129,3 +129,18 @@ def test_pick_fallback_nearest_before():
 
 def test_pick_fallback_none_before():
     assert _pick([_c("20260101130000")], AT) == {"state": "fallback"}
+
+
+def test_pick_clip_ignores_verbund():
+    import json
+    clips = [{"filename": "event_20261102080000.mp4", "time": "2026-11-02T08:00:00", "source": "verbund"},
+             {"filename": "event_20261102080030.mp4", "time": "2026-11-02T08:00:30", "source": "ftp"}]
+    prog = (
+        "const vm=require('vm'),fs=require('fs');const c=vm.createContext({HTMLElement:class{},"
+        "customElements:{define(){}},location:{search:''},URLSearchParams});"
+        f"vm.runInContext(fs.readFileSync({json.dumps(str(JS))},'utf8'),c);"
+        f"console.log(JSON.stringify(vm.runInContext('pickClip('+{json.dumps(json.dumps(clips))}+',\"20261102080000\")',c)));"
+    )
+    r = subprocess.run(["node", "-e", prog], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["clip"]["filename"] == "event_20261102080030.mp4"  # Verbund-Clip (näher) wird übergangen

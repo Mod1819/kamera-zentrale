@@ -6,6 +6,15 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.7.0 (Verbund-Aufnahme + Fix Clip-Auslöser)
+- **Fix:** Der Sensor „Clip-Auslöser“ hängt immer am Reolink-Kameragerät. Landet er an einem anderen Gerät (z. B. dem Service-Gerät „Kamera-Zentrale“), wird er beim Start umgehängt. Neue Sensoren bekommen die entity_id `binary_sensor.<gerätename>_clip_ausloser`; bestehende entity_ids bleiben unverändert. Ein dabei übrig gebliebenes leeres Gerät „Kamera-Zentrale“ kann in HA manuell gelöscht werden.
+- **Aufnahme-Verbund** (Verbund-Seite → „+ Neu“ → Aufnahme-Verbund): Geht der Clip-Auslöser einer Kamera an, nehmen die **anderen** Kameras der Regel per `camera.record` den Stream auf (main_lens_0, sonst sub_lens_0, sonst erste Kamera-Entität). Nützlich für Kameras ohne eigene Aufnahme per API (TrackMix WiFi).
+- Regel `kind: "record"`: `{name, enabled, cameras: [device_id, …] (≥ 2), duration_seconds (10–300, Std 40), lookback_seconds (0–10, Std 0)}`. Status in `links/list`: `last_trigger`, `last_error`.
+- Datei: `/media/kamera_zentrale/<Gerätename>/event_YYYYMMDDHHMMSS.mp4` (lokale Zeit). Läuft für eine Kamera schon eine Verbund-Aufnahme, wird übersprungen. Fehler (z. B. Pfad nicht erlaubt) stehen im Log und an der Regel (`last_error`); `/media` muss für HA schreibbar und erlaubt sein (Medienordner).
+- Aufräumen: täglich (und beim Start) werden `event_*.mp4` in `/media/kamera_zentrale/*/` gelöscht, die älter als **keep_days** (Optionen der Integration, Std 7) sind.
+- Aufnahmen-Liste zeigt FTP- und Verbund-Clips gemeinsam (`source: "ftp"|"verbund"`, Badge „Verbund“). Abspielen über `/api/kamera_zentrale/clip/{ordner}/{datei}?source=verbund`. Der Push-Link (`at=`) berücksichtigt nur FTP-Clips.
+- Schnellvorschlag „Alle Kameras nehmen gemeinsam auf“ (≥ 2 Kameras, noch keine Aufnahme-Regel).
+
 ### v0.6.0 (Licht-Verbund)
 - Neuer Regeltyp **Licht-Verbund** (Verbund-Seite → „+ Neu“ → Licht-Verbund). Bestehende Kopplungen („Wenn A → B“) laufen unverändert weiter.
 - Siehe Abschnitt „Licht-Verbund“ unten.

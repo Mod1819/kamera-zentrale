@@ -1,7 +1,7 @@
 """WebSocket-API (Lesen; Schreiben nur bei detection/set, Rest über HA-Dienste).
 
   kamera_zentrale/cameras/list
-  kamera_zentrale/clips/list {camera_id}
+  kamera_zentrale/clips/list {camera_id}  (FTP-Clips + lokale Verbund-Clips, Feld source: ftp|verbund)
   kamera_zentrale/detection/get {camera_id}
   kamera_zentrale/detection/set {camera_id, action, type, enable}  (nur Admin; schreibt an die Kamera)
   kamera_zentrale/links/list
@@ -56,7 +56,10 @@ async def ws_clips_list(hass, connection, msg):
     except (ClientError, TimeoutError) as err:
         connection.send_error(msg["id"], "unavailable", f"Clip-Ablage nicht erreichbar: {err}")
         return
-    connection.send_result(msg["id"], {"folder": folder, "clips": found})
+    local = await hass.async_add_executor_job(clips.list_local, clips.media_root(), folder)
+    merged = [{**c, "source": "ftp"} for c in found] + [{**c, "source": "verbund"} for c in local]
+    merged.sort(key=lambda c: (c["time"], c["filename"]), reverse=True)
+    connection.send_result(msg["id"], {"folder": folder, "clips": merged[:clips.MAX_CLIPS]})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/detection/get", vol.Required("camera_id"): str})

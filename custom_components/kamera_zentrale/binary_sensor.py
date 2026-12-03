@@ -18,6 +18,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from . import detection
 from .const import DOMAIN, REOLINK_DOMAIN, SIGNAL_MATRIX
@@ -30,6 +31,7 @@ TYPE_LABELS = {"people": "Person", "vehicle": "Fahrzeug", "dog_cat": "Tier", "md
 SOURCE_KEYS: dict[str, tuple[str, ...]] = {
     "people": ("person",), "vehicle": ("vehicle",), "dog_cat": ("pet", "animal", "dog_cat"), "md": ("motion",),
 }
+ENTITY_SUFFIX = "clip_ausloser"
 FALLBACK_TYPES = [t for t in detection.TYPES if t != "md"]  # ohne gelesene Matrix
 
 
@@ -88,6 +90,8 @@ class ClipTrigger(BinarySensorEntity):
         self._device_id = device.id
         self._attr_unique_id = f"{DOMAIN}_{device.id}_clip_trigger"
         self._attr_device_info = DeviceInfo(identifiers=set(device.identifiers))
+        # Vorgabe für NEUE Einträge: binary_sensor.<gerätename>_clip_ausloser (bestehende behalten ihre entity_id)
+        self.entity_id = f"binary_sensor.{slugify(device.name_by_user or device.name or device.id)}_{ENTITY_SUFFIX}"
         self._enabled: list[str] = list(FALLBACK_TYPES)
         self._updated: str | None = None
         self._sources: dict[str, str] = {}
@@ -97,6 +101,7 @@ class ClipTrigger(BinarySensorEntity):
         self._attr_is_on = False
 
     async def async_added_to_hass(self) -> None:
+        self._fix_device()
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_MATRIX, self._on_signal))
         self.async_on_remove(async_track_time_interval(self.hass, self._refresh, REFRESH_INTERVAL))
         self.async_on_remove(self._unsubscribe)
@@ -108,6 +113,14 @@ class ClipTrigger(BinarySensorEntity):
         else:
             from homeassistant.helpers.start import async_at_started
             self.async_on_remove(async_at_started(self.hass, self._refresh))
+
+    @callback
+    def _fix_device(self) -> None:
+        """Eintrag muss am Reolink-Kameragerät hängen (nicht an einem eigenen Service-Gerät)."""
+        reg = er.async_get(self.hass)
+        if (ent := reg.async_get(self.entity_id)) and ent.device_id != self._device_id:
+            _LOGGER.info("Clip-Auslöser %s: Gerät %s -> %s", self.entity_id, ent.device_id, self._device_id)
+            reg.async_update_entity(self.entity_id, device_id=self._device_id)
 
     # ---- Matrix ----
     async def _refresh(self, _now=None) -> None:

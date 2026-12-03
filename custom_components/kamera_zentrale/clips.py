@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
@@ -10,7 +12,8 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_CLIP_BASE_URL, DEFAULT_CLIP_BASE_URL, DOMAIN
+from . import const
+from .const import CONF_CLIP_BASE_URL, CONF_KEEP_DAYS, DEFAULT_CLIP_BASE_URL, DEFAULT_KEEP_DAYS, DOMAIN
 
 MAX_CLIPS = 200
 FOLDER_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -48,6 +51,44 @@ def base_url(hass: HomeAssistant) -> str:
     return e.options.get(CONF_CLIP_BASE_URL, e.data.get(CONF_CLIP_BASE_URL, DEFAULT_CLIP_BASE_URL))
 
 
+def keep_days(hass: HomeAssistant) -> int:
+    entries = hass.config_entries.async_entries(DOMAIN)
+    return entries[0].options.get(CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS) if entries else DEFAULT_KEEP_DAYS
+
+
+def media_root() -> Path:
+    return Path(const.MEDIA_ROOT)
+
+
+def list_local(root: Path, folder: str) -> list[dict[str, str]]:
+    """Lokale Verbund-Clips (event_YYYYMMDDHHMMSS.mp4) eines Kameraordners; blockierend (Executor)."""
+    if not valid_folder(folder) or not (root / folder).is_dir():
+        return []
+    names = (p.name for p in (root / folder).iterdir() if p.is_file() and not p.is_symlink())
+    return parse_autoindex("".join(f'href="{n}"' for n in names))
+
+
+def cleanup(root: Path, days: int, now: float | None = None) -> int:
+    """event_*.mp4 in <root>/*/ löschen, deren Änderungszeit älter als `days` Tage ist; blockierend (Executor)."""
+    limit = (time.time() if now is None else now) - days * 86400
+    removed = 0
+    if not root.is_dir():
+        return 0
+    for folder in root.iterdir():
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        for f in folder.iterdir():
+            if f.is_symlink() or not f.is_file() or not re.fullmatch(r"event_\d{14}\.mp4", f.name):
+                continue
+            try:
+                if f.stat().st_mtime < limit:
+                    f.unlink()
+                    removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 async def list_clips(session: ClientSession, base: str, folder: str) -> list[dict[str, str]]:
     """Clips eines Kamera-Ordners. Wirft ValueError (Ordnername) oder ClientError/TimeoutError."""
     if not valid_folder(folder):
@@ -70,6 +111,11 @@ class ClipView(HomeAssistantView):
         if not valid_folder(folder) or not valid_filename(filename):
             return web.Response(status=400)
         hass: HomeAssistant = request.app["hass"]
+        source = request.query.get("source", "ftp")
+        if source == "verbund":
+            return await self._local(hass, folder, filename)
+        if source != "ftp":
+            return web.Response(status=400)
         headers = {"Range": request.headers["Range"]} if "Range" in request.headers else {}
         session = async_get_clientsession(hass)
         try:
@@ -92,3 +138,19 @@ class ClipView(HomeAssistantView):
                 await resp.write(chunk)
             await resp.write_eof()
             return resp
+
+    @staticmethod
+    async def _local(hass: HomeAssistant, folder: str, filename: str) -> web.StreamResponse:
+        """Lokaler Verbund-Clip; nur event_*.mp4 innerhalb des Medienordners (FileResponse kann Range)."""
+        if filename == "latest.mp4":
+            return web.Response(status=400)
+
+        def resolve() -> Path | None:
+            root = media_root().resolve()
+            path = (root / folder / filename).resolve()
+            return path if path.is_relative_to(root) and path.is_file() else None
+
+        path = await hass.async_add_executor_job(resolve)
+        if path is None:
+            return web.Response(status=404)
+        return web.FileResponse(path, headers={"Content-Type": "video/mp4"})

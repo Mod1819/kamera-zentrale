@@ -37,8 +37,10 @@ async def test_options_flow(hass):
     entry, _ = await _setup(hass)
     r = await hass.config_entries.options.async_init(entry.entry_id)
     assert r["type"] is FlowResultType.FORM
-    r = await hass.config_entries.options.async_configure(r["flow_id"], {CONF_CLIP_BASE_URL: "http://neu:9/"})
-    assert r["type"] is FlowResultType.CREATE_ENTRY and r["data"] == {CONF_CLIP_BASE_URL: "http://neu:9"}
+    assert r["data_schema"]({CONF_CLIP_BASE_URL: "x"})["keep_days"] == 7
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {CONF_CLIP_BASE_URL: "http://neu:9/", "keep_days": 3})
+    assert r["type"] is FlowResultType.CREATE_ENTRY and r["data"] == {CONF_CLIP_BASE_URL: "http://neu:9", "keep_days": 3}
+    await hass.async_block_till_done()  # Reload nach Optionsänderung abwarten
 
 
 async def test_setup_unload_and_panel(hass):

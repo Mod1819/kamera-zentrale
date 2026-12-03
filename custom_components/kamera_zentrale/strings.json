@@ -18,7 +18,8 @@
       "init": {
         "title": "Kamera-Zentrale",
         "data": {
-          "clip_base_url": "Basis-URL der Clip-Ablage"
+          "clip_base_url": "Basis-URL der Clip-Ablage",
+          "keep_days": "Verbund-Aufnahmen aufbewahren (Tage)"
         }
       }
     }

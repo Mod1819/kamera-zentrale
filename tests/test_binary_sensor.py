@@ -61,12 +61,12 @@ async def _env(hass, ftp=None, fail=False):
 
 
 def st(hass):
-    return hass.states.get("binary_sensor.garten_clip_trigger")
+    return hass.states.get("binary_sensor.garten_clip_ausloser")
 
 
 async def test_entity_id_unique_id_device_attrs(hass):
     dev, entry, _ = await _env(hass, dict(people=True, vehicle=False, dog_cat=False, md=False))
-    e = er.async_get(hass).async_get("binary_sensor.garten_clip_trigger")
+    e = er.async_get(hass).async_get("binary_sensor.garten_clip_ausloser")
     assert e.unique_id == f"kamera_zentrale_{dev.id}_clip_trigger" and e.device_id == dev.id
     s = st(hass)
     assert s.state == "off" and s.attributes["device_class"] == "motion"
@@ -171,3 +171,47 @@ def test_source_map_motion_ohne_translation_key():
                         translation_key="animal", original_device_class=None, device_class=None),
     ]
     assert source_map(ents) == {"binary_sensor.garten_bewegung": "md", "binary_sensor.garten_tier": "dog_cat"}
+
+
+async def test_sensor_on_reolink_device_and_new_camera_entity_id(hass):
+    dev, _, _ = await _env(hass, dict(people=True, vehicle=False, dog_cat=False, md=False))
+    ereg = er.async_get(hass)
+    e = ereg.async_get("binary_sensor.garten_clip_ausloser")
+    assert e.device_id == dev.id  # am Reolink-Gerät, kein eigenes Service-Gerät
+    assert not [d for d in dr.async_get(hass).devices.values() if d.name == "Kamera-Zentrale"]
+    # neue Kamera erscheint nach dem Intervall mit binary_sensor.<name>_clip_ausloser
+    rl = hass.config_entries.async_entries("reolink")[0]
+    new = dr.async_get(hass).async_get_or_create(config_entry_id=rl.entry_id, identifiers={("reolink", "2_ch0")}, name="Vor dem Haus")
+    ereg.async_get_or_create("binary_sensor", "reolink", "p2", device_id=new.id, config_entry=rl,
+                             translation_key="person", suggested_object_id="vor_person")
+    with patch(GET, AsyncMock(return_value=matrix(people=True))):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=11))
+        await hass.async_block_till_done()
+    assert ereg.async_get("binary_sensor.vor_dem_haus_clip_ausloser").device_id == new.id
+
+
+async def test_existing_entity_id_kept(hass):
+    ereg = er.async_get(hass)
+    rl = MockConfigEntry(domain="reolink", data={})
+    rl.add_to_hass(hass)
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=rl.entry_id, identifiers={("reolink", "1_ch0")}, name="Garten")
+    ereg.async_get_or_create("binary_sensor", "reolink", "p", device_id=dev.id, config_entry=rl,
+                             translation_key="person", suggested_object_id="garten_person")
+    ereg.async_get_or_create("binary_sensor", "kamera_zentrale", f"kamera_zentrale_{dev.id}_clip_trigger",
+                             suggested_object_id="mein_umbenannter")
+    hass.config.components.add("frontend")
+    with patch(GET, AsyncMock(return_value=matrix(people=True))):
+        await _setup(hass, frontend=False)
+        await hass.async_block_till_done()
+    e = ereg.async_get("binary_sensor.mein_umbenannter")
+    assert e is not None and e.device_id == dev.id  # entity_id bleibt, Gerät wird (nach)gezogen
+    assert ereg.async_get("binary_sensor.garten_clip_ausloser") is None
+
+
+async def test_device_migrated_from_service_device(hass):
+    """Landet DeviceInfo an einem fremden Gerät, zieht der Sensor beim Start ans Reolink-Gerät um."""
+    stray = lambda **kw: {"identifiers": {("kamera_zentrale", "svc")}, "name": "Kamera-Zentrale"}  # noqa: E731
+    with patch.object(bs, "DeviceInfo", stray):
+        dev, _, _ = await _env(hass, dict(people=True))
+    e = er.async_get(hass).async_get("binary_sensor.garten_clip_ausloser")  # Name unabhängig vom (falschen) Gerät
+    assert e is not None and e.device_id == dev.id
