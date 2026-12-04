@@ -97,6 +97,17 @@ const GROUP_TITLES = { members: "Mitglieder (schalten sich gegenseitig)", follow
 // Vorschläge für Auslöser: Clip-Auslöser/Person-Sensoren der Kameras, Ring-Bewegung
 const TRIG_HINT = /clip_ausloser|clip_trigger|person|ring.*(motion|bewegung)|(motion|bewegung).*ring/;
 
+const CAM_COLORS = ["#0a84ff", "#30d158", "#ff9f0a", "#bf5af2", "#ff375f", "#64d2ff", "#ffd60a", "#ac8e68"];
+const THUMB_MAX = 60; // so viele Vorschaubilder je Durchgang signieren
+const THUMB_TTL_MS = 50 * 60 * 1000; // Signatur gilt 1 h
+/** Clips nach Tag gruppieren (reine Funktion): {Tag: [clip]}; neueste zuerst, oldest = umgekehrt. */
+function groupByDay(clips, oldest) {
+  const sorted = [...clips].sort((x, y) => (x.time < y.time ? 1 : x.time > y.time ? -1 : 0));
+  if (oldest) sorted.reverse();
+  const grouped = {};
+  sorted.forEach((x) => { (grouped[fmtDate(x.time)] ||= []).push(x); });
+  return grouped;
+}
 /** Übersicht: nur nicht ausgeblendete Kameras. */
 function visibleCameras(cams) { return (cams || []).filter((c) => !c.hidden); }
 /** Auswahl (Verbund): von Hand Ausgeblendete bleiben wählbar, Geräte ohne Kamerabild nicht. */
@@ -123,6 +134,8 @@ class KameraZentralePanel extends HTMLElement {
     this._at = null; // Push-Link: {at, deadline, state: "wait"|"none"}
     this._atTimer = null;
     this._clipNote = "";
+    this._thumbs = new Map(); // "ordner|datei|quelle" -> {url, t}
+    this._all = null; // "Alle Aufnahmen": {clips, errors} | {error}
     this._onVis = () => {
       if (document.hidden) { this._ptzEnd(true); clearTimeout(this._atTimer); }
       else if (this._at && this._at.state === "wait") this._atPoll();
@@ -272,18 +285,112 @@ class KameraZentralePanel extends HTMLElement {
 
   _atStop() { this._atDone(); this._at = null; }
 
-  async _play(filename, source = "ftp") {
+  async _play(filename, source = "ftp", folder = this._clips && this._clips.folder) {
     try {
-      const path = `/api/${DOMAIN}/clip/${encodeURIComponent(this._clips.folder)}/${encodeURIComponent(filename)}${source === "verbund" ? "?source=verbund" : ""}`;
+      const path = `/api/${DOMAIN}/clip/${encodeURIComponent(folder)}/${encodeURIComponent(filename)}${source === "verbund" ? "?source=verbund" : ""}`;
       const signed = await this._hass.callWS({ type: "auth/sign_path", path });
       this._clipSrc = signed.path;
       this._clipName = filename;
       this._clipSource = source;
+      this._clipFolder = folder;
     } catch (e) {
       this._clipSrc = "";
       this._error = e.message || String(e);
     }
     this._render();
+  }
+
+  // ---------- Vorschaubilder ----------
+
+  _thumbKey(x, folder) { return `${folder}|${x.filename.replace(/\.mp4$/, ".jpg")}|${x.source || "ftp"}`; }
+
+  /** <img data-thumb> mit signierten URLs füllen (bis THUMB_MAX gleichzeitig, parallel, nur Sichtbares im DOM). */
+  async _thumbPass() {
+    if (!this._hass) return;
+    const imgs = [...this.shadowRoot.querySelectorAll("img[data-thumb]")];
+    const now = Date.now();
+    const apply = () => imgs.forEach((img) => {
+      const e = this._thumbs.get(img.dataset.thumb);
+      if (e && img.isConnected && img.getAttribute("src") !== e.url) img.src = e.url;
+    });
+    const missing = [...new Set(imgs.map((i) => i.dataset.thumb))]
+      .filter((k) => { const e = this._thumbs.get(k); return !e || now - e.t > THUMB_TTL_MS; }).slice(0, THUMB_MAX);
+    apply();
+    await Promise.all(missing.map(async (k) => {
+      const [folder, file, src] = k.split("|");
+      const path = `/api/${DOMAIN}/clip/${encodeURIComponent(folder)}/${encodeURIComponent(file)}${src === "verbund" ? "?source=verbund" : ""}`;
+      try {
+        const signed = await this._hass.callWS({ type: "auth/sign_path", path, expires: 3600 });
+        this._thumbs.set(k, { url: signed.path, t: Date.now() });
+      } catch (e) { this._thumbs.set(k, { url: "", t: Date.now() }); }
+    }));
+    if (missing.length) apply();
+  }
+
+  /** Vorschaubild 16:9 mit Platzhalter (kein thumb -> nur Platzhalter). */
+  _thumbHtml(x, folder) {
+    return `<span class="thumb"><ha-icon icon="mdi:cctv"></ha-icon>${x.thumb ? `<img data-thumb="${esc(this._thumbKey(x, folder))}" loading="lazy" alt="">` : ""}</span>`;
+  }
+
+  // ---------- Alle Aufnahmen ----------
+
+  _allSel() { try { const v = JSON.parse(localStorage.getItem("kz_all_sel") || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+  _allVerbund() { try { return localStorage.getItem("kz_all_verbund") === "1"; } catch (e) { return false; } }
+  _camColor(id) { const i = (this._cameras || []).findIndex((c) => c.id === id); return CAM_COLORS[(i < 0 ? 0 : i) % CAM_COLORS.length]; }
+
+  async _loadAll() {
+    this._all = null;
+    this._render();
+    try {
+      this._all = await this._hass.callWS({ type: `${DOMAIN}/clips/all` });
+    } catch (e) {
+      this._all = { error: e.message || String(e) };
+    }
+    this._render();
+  }
+
+  _allHtml() {
+    const head = `<div class="head"><button class="back-btn" data-all-back>‹ Kameras</button><div class="head-title"><h1>Aufnahmen</h1></div></div>`;
+    const a = this._all;
+    if (!a) return `${head}<p class="muted">Lade Aufnahmen …</p>`;
+    if (a.error) return `${head}<p class="err">${esc(a.error)}</p>`;
+    const sel = this._allSel();
+    const onlyV = this._allVerbund();
+    const cams = visibleCameras(this._cameras).filter((c) => c.has_camera !== false);
+    const chip = (attr, label, act, color) => `<button class="chip${act ? " act" : ""}" ${attr}>${color ? `<span class="cdot" style="background:${color}"></span>` : ""}${esc(label)}</button>`;
+    const chips = `<div class="chips">${chip("data-all-clear", "Alle", !sel.length && !onlyV)}${
+      cams.map((c) => chip(`data-all-cam="${esc(c.id)}"`, c.name, sel.includes(c.id), this._camColor(c.id))).join("")}${
+      chip("data-all-verbund", "Nur Verbund", onlyV)}</div>`;
+    const oldest = this._sortOldest();
+    const sortBar = `<div class="seg sort-seg"><button class="${oldest ? "" : "act"}" data-sort="new">Neueste zuerst</button><button class="${oldest ? "act" : ""}" data-sort="old">Älteste zuerst</button></div>`;
+    const shown = a.clips.filter((x) => (!sel.length || sel.includes(x.camera_id)) && (!onlyV || x.source === "verbund"));
+    const errs = (a.errors || []).map((e) => {
+      const c = (this._cameras || []).find((k) => k.id === e.camera_id);
+      return `<p class="err">${esc(c ? c.name : e.camera_id)}: ${esc(e.message)}</p>`;
+    }).join("");
+    const grouped = groupByDay(shown, oldest);
+    const list = shown.length ? Object.keys(grouped).map((day) => {
+      const rows = grouped[day].map((x) => this._clipRow(x, x.folder, true)).join("");
+      return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${rows}</ul></div>`;
+    }).join("") : `<p class="muted">Keine Aufnahmen.</p>`;
+    return `${head}${this._playerHtml()}${chips}${sortBar}${errs}<div class="clips-container">${list}</div>`;
+  }
+
+  /** Eine Clip-Zeile (Vorschaubild, Uhrzeit, optional Kamera-Pille, Verbund-Badge). */
+  _clipRow(x, folder, withCam) {
+    const src = x.source || "ftp";
+    const badge = src === "verbund" ? `<span class="badge"><ha-icon icon="mdi:link-variant"></ha-icon>Verbund</span>` : "";
+    const pill = withCam ? `<span class="cam-pill" style="background:${this._camColor(x.camera_id)}">${esc(x.camera_name)}</span>` : "";
+    const act = x.filename === this._clipName && src === (this._clipSource || "ftp") && folder === this._clipFolder;
+    return `<li class="${act ? "act" : ""}" data-clip="${esc(x.filename)}" data-src="${src}" data-folder="${esc(folder)}">${this._thumbHtml(x, folder)}<span class="clip-info"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span><span class="clip-tags">${pill}${badge}</span>${withCam ? "" : `<span class="file">${esc(x.filename)}</span>`}</span></li>`;
+  }
+
+  _playerHtml() {
+    return this._clipSrc ? `<div class="player-modal" id="player-modal">
+      <button class="close-modal" data-close-modal>✕</button>
+      <video controls playsinline autoplay src="${esc(this._clipSrc)}"></video>
+      <p class="clip-name">${esc(this._clipName)}</p>${this._clipNote ? `<p class="clip-name">${esc(this._clipNote)}</p>` : ""}
+    </div>` : "";
   }
 
   // ---------- Rendering ----------
@@ -293,6 +400,7 @@ class KameraZentralePanel extends HTMLElement {
     const root = this.shadowRoot;
     root.innerHTML = `<style>${STYLE}</style><div class="wrap">${this._html()}</div>`;
     this._bind();
+    this._thumbPass();
     if (this._cam && this._tab === "live") this._mountStream();
     this._updateValues();
   }
@@ -302,11 +410,12 @@ class KameraZentralePanel extends HTMLElement {
     if (!this._cameras) return `<p class="muted">Lade Kameras …</p>`;
     const cam = this._camera();
     if (cam) return this._detailHtml(cam);
+    if (this._page === "all") return this._allHtml();
     return this._page === "links" ? this._linksHtml() : this._overviewHtml();
   }
 
   _overviewHtml() {
-    const head = `<div class="ov-head"><h1>Kameras</h1><button class="btn-pill ghost" data-links><ha-icon icon="mdi:link-variant"></ha-icon> Verbund</button></div>`;
+    const head = `<div class="ov-head"><h1>Kameras</h1><div class="ov-btns"><button class="btn-pill ghost" data-all><ha-icon icon="mdi:filmstrip-box-multiple"></ha-icon> Aufnahmen</button><button class="btn-pill ghost" data-links><ha-icon icon="mdi:link-variant"></ha-icon> Verbund</button></div></div>`;
     const visible = visibleCameras(this._cameras);
     const hiddenList = this._cameras.filter((c) => c.hidden);
     if (!visible.length && !hiddenList.length) return `${head}<p class="muted">Keine Reolink-Kameras gefunden.</p>`;
@@ -894,30 +1003,15 @@ class KameraZentralePanel extends HTMLElement {
       <p class="clip-name">Bewegung um ${esc(new Date(parseAt(a.at)).toLocaleTimeString("de-DE"))} Uhr – dauert meist 1–3 Minuten</p>
       <button class="at-cancel" data-at-cancel>Abbrechen</button>
     </div>` : `<p class="err">Zur Bewegung um ${esc(new Date(parseAt(a.at)).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }))} Uhr gibt es kein Video. Die Kamera speichert nur die Typen, die unter Erkennung → FTP eingeschaltet sind.</p>`;
-    const player = this._clipSrc ? `<div class="player-modal" id="player-modal">
-      <button class="close-modal" data-close-modal>✕</button>
-      <video controls playsinline autoplay src="${esc(this._clipSrc)}"></video>
-      <p class="clip-name">${esc(this._clipName)}</p>${this._clipNote ? `<p class="clip-name">${esc(this._clipNote)}</p>` : ""}
-    </div>` : "";
+    const player = this._playerHtml();
 
     const oldest = this._sortOldest();
-    const sorted = [...c.clips].sort((x, y) => (x.time < y.time ? 1 : x.time > y.time ? -1 : 0));
-    if (oldest) sorted.reverse();
-    const grouped = {};
-    sorted.forEach((x) => {
-      const day = fmtDate(x.time);
-      if (!grouped[day]) grouped[day] = [];
-      grouped[day].push(x);
-    });
+    const grouped = groupByDay(c.clips, oldest);
     const days = Object.keys(grouped);
     const sortBar = c.clips.length ? `<div class="seg sort-seg"><button class="${oldest ? "" : "act"}" data-sort="new">Neueste zuerst</button><button class="${oldest ? "act" : ""}" data-sort="old">Älteste zuerst</button></div>` : "";
     const list = c.clips.length
       ? days.map((day) => {
-        const clips = grouped[day].map((x) => {
-          const src = x.source || "ftp";
-          const badge = src === "verbund" ? `<span class="badge"><ha-icon icon="mdi:link-variant"></ha-icon>Verbund</span>` : "";
-          return `<li class="${x.filename === this._clipName && src === (this._clipSource || "ftp") ? "act" : ""}" data-clip="${esc(x.filename)}" data-src="${src}"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span>${badge}<span class="file">${esc(x.filename)}</span></li>`;
-        }).join("");
+        const clips = grouped[day].map((x) => this._clipRow(x, c.folder, false)).join("");
         return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${clips}</ul></div>`;
       }).join("")
       : `<p class="muted">Keine Aufnahmen.</p>`;
@@ -1047,7 +1141,18 @@ class KameraZentralePanel extends HTMLElement {
     }));
     this._ptzBind(root);
     $("[data-det]", (el) => el.addEventListener("change", () => this._detSet(el)));
-    $("[data-clip]", (el) => el.addEventListener("click", () => this._play(el.dataset.clip, el.dataset.src)));
+    $("[data-clip]", (el) => el.addEventListener("click", () => this._play(el.dataset.clip, el.dataset.src, el.dataset.folder)));
+    $("[data-all]", (el) => el.addEventListener("click", () => { this._page = "all"; this._error = ""; this._loadAll(); }));
+    $("[data-all-back]", (el) => el.addEventListener("click", () => { this._page = null; this._clipSrc = ""; this._clipName = ""; this._render(); }));
+    const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* egal */ } };
+    $("[data-all-clear]", (el) => el.addEventListener("click", () => { store("kz_all_sel", "[]"); store("kz_all_verbund", "0"); this._render(); }));
+    $("[data-all-verbund]", (el) => el.addEventListener("click", () => { store("kz_all_verbund", this._allVerbund() ? "0" : "1"); this._render(); }));
+    $("[data-all-cam]", (el) => el.addEventListener("click", () => {
+      const id = el.dataset.allCam; const sel = this._allSel();
+      store("kz_all_sel", JSON.stringify(sel.includes(id) ? sel.filter((i) => i !== id) : [...sel, id]));
+      this._render();
+    }));
+    $("img[data-thumb]", (el) => el.addEventListener("error", () => { el.style.display = "none"; }));
     $("[data-sort]", (el) => el.addEventListener("click", () => { try { localStorage.setItem("kz_sort", el.dataset.sort); } catch (e) { /* egal */ } this._render(); }));
     $("[data-close-modal]", (el) => el.addEventListener("click", () => { this._clipSrc = ""; this._clipName = ""; this._clipNote = ""; this._render(); }));
     $("[data-at-cancel]", (el) => el.addEventListener("click", () => { this._atStop(); this._render(); }));
@@ -1489,6 +1594,19 @@ const STYLE = `
 
   .ov-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
   .ov-head h1 { margin: 0; }
+  .ov-btns { display: flex; gap: 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+  .chip { border: 0; font: inherit; font-size: 0.9375em; min-height: 34px; padding: 0 14px; border-radius: 17px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; background: rgba(127, 127, 127, 0.16); color: var(--primary-text-color, #000); transition: all 150ms ease; }
+  .chip.act { background: var(--primary-color, #0a84ff); color: #fff; font-weight: 600; }
+  .cdot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .thumb { position: relative; flex: 0 0 120px; width: 120px; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: rgba(127, 127, 127, 0.25); display: flex; align-items: center; justify-content: center; color: rgba(127, 127, 127, 0.8); }
+  .thumb ha-icon { --mdc-icon-size: 28px; }
+  .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .clip-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; align-items: flex-start; }
+  .clip-info .time { font-size: 1.25em; }
+  .clip-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .clip-tags .badge { margin-left: 0; }
+  .cam-pill { color: #fff; font-size: 0.75em; font-weight: 600; padding: 2px 10px; border-radius: 10px; }
   .btn-pill.ghost { background: var(--card-background-color, #f5f5f5); color: var(--primary-color, #0a84ff); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
   .btn-pill.ghost ha-icon { color: inherit; --mdc-icon-size: 18px; }
   .icon-btn { background: transparent; border: 0; width: 44px; height: 44px; border-radius: 50%; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }

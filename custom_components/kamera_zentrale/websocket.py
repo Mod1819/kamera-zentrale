@@ -2,6 +2,7 @@
 
   kamera_zentrale/cameras/list
   kamera_zentrale/clips/list {camera_id}  (FTP-Clips + lokale Verbund-Clips, Feld source: ftp|verbund)
+  kamera_zentrale/clips/all {include_hidden?}  (Clips aller Kameras, neueste zuerst, max. 300; Fehler je Kamera in errors)
   kamera_zentrale/detection/get {camera_id}
   kamera_zentrale/detection/set {camera_id, action, type, enable}  (nur Admin; schreibt an die Kamera)
   kamera_zentrale/settings/get
@@ -11,6 +12,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import voluptuous as vol
@@ -30,6 +32,7 @@ _LOGGER = logging.getLogger(__name__)
 def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_cameras_list)
     websocket_api.async_register_command(hass, ws_clips_list)
+    websocket_api.async_register_command(hass, ws_clips_all)
     websocket_api.async_register_command(hass, ws_detection_get)
     websocket_api.async_register_command(hass, ws_detection_set)
     websocket_api.async_register_command(hass, ws_settings_get)
@@ -68,6 +71,41 @@ async def ws_settings_set_hidden(hass, connection, msg):
         return
     await st.async_set_hidden(msg["camera_id"], msg["hidden"])
     connection.send_result(msg["id"], st.async_get())
+
+
+MAX_ALL = 300
+
+
+async def _camera_clips(hass, folder: str) -> list[dict]:
+    """Merge FTP- und Verbund-Clips einer Kamera; wirft ClientError/TimeoutError (FTP nicht erreichbar)."""
+    found = await clips.list_clips(async_get_clientsession(hass), clips.base_url(hass), folder)
+    local = await hass.async_add_executor_job(clips.list_local, clips.media_root(), folder)
+    return [{**c, "source": "ftp"} for c in found] + [{**c, "source": "verbund"} for c in local]
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/clips/all", vol.Optional("include_hidden", default=False): bool})
+@websocket_api.async_response
+async def ws_clips_all(hass, connection, msg):
+    st = hass.data.get(DOMAIN, {}).get("settings")
+    cams = [c for c in cameras.async_collect(hass, st.hidden if st else frozenset())
+            if c["has_camera"] and (msg["include_hidden"] or not c["hidden"])]
+    folders = {c["id"]: clips.folder_name(c["name"]) for c in cams}
+
+    async def one(cam):
+        folder = folders[cam["id"]]
+        if not clips.valid_folder(folder):
+            return []
+        return await _camera_clips(hass, folder)
+
+    results = await asyncio.gather(*(one(c) for c in cams), return_exceptions=True)
+    merged, errors = [], []
+    for cam, res in zip(cams, results):
+        if isinstance(res, BaseException):
+            errors.append({"camera_id": cam["id"], "message": str(res) or type(res).__name__})
+            continue
+        merged += [{"camera_id": cam["id"], "camera_name": cam["name"], "folder": folders[cam["id"]], **c} for c in res]
+    merged.sort(key=lambda c: (c["time"], c["filename"]), reverse=True)
+    connection.send_result(msg["id"], {"clips": merged[:MAX_ALL], "errors": errors})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/clips/list", vol.Required("camera_id"): str})

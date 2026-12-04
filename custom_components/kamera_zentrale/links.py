@@ -124,6 +124,7 @@ class LinkManager:
         self._rec_busy: dict[str, CALLBACK_TYPE | None] = {}  # Kamera -> Timer bis Verbund-Aufnahme fertig
         self._rec_status: dict[str, dict[str, str | None]] = {}  # Regel -> {last_trigger, last_error}
         self._unsub_rec: CALLBACK_TYPE | None = None
+        self._thumb_timers: list[CALLBACK_TYPE] = []  # Timer für Vorschaubild nach Aufnahmeende
 
     # ---------- Lebenszyklus ----------
 
@@ -145,6 +146,9 @@ class LinkManager:
             if cancel:
                 cancel()
         self._rec_busy.clear()
+        for cancel in self._thumb_timers:
+            cancel()
+        self._thumb_timers.clear()
 
     async def _persist(self) -> None:
         await self._store.async_save({"rules": list(self.rules.values())})
@@ -423,6 +427,12 @@ class LinkManager:
             self._rec_busy.pop(cam, None)
             return
         status["last_error"] = None
+
+        @callback
+        def _thumb(_now) -> None:
+            self.hass.async_create_task(clips.make_thumb(self.hass, filename))
+
+        self._thumb_timers.append(async_call_later(self.hass, rule["duration_seconds"] + REC_GRACE, _thumb))
 
         @callback
         def _free(_now) -> None:

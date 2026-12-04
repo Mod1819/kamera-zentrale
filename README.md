@@ -6,6 +6,11 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.9.0 (Vorschaubilder + „Alle Aufnahmen“)
+- Vorschaubilder: `parse_autoindex` erkennt `event_<ts>.jpg` neben den Clips (`thumb: true|false`). Verbund-Clips bekommen nach Aufnahmeende (duration + 5 s) per HA-ffmpeg ein `event_<ts>.jpg` (480 px, Bild bei 2 s). Aufräumen löscht die jpg mit. Der Clip-Endpunkt liefert jetzt auch `event_<ts>.jpg` (`image/jpeg`, `Cache-Control: max-age=86400`).
+- WebSocket `kamera_zentrale/clips/all {include_hidden?}`: Clips aller Kameras mit Kamerabild (ohne ausgeblendete, außer `include_hidden`), parallel abgefragt → `{clips:[{camera_id, camera_name, folder, filename, time, source, thumb}], errors:[{camera_id, message}]}`, neueste zuerst, max. 300. Fehler einer Kamera bricht nicht alles ab.
+- Panel: Knopf „Aufnahmen“ in der Übersicht → Seite mit Kamera-Filter (Mehrfachauswahl, „Nur Verbund“, wird gemerkt), Sortierung, Gruppierung nach Tag, Vorschaubildern; Tippen spielt im Player. Auch der Reiter „Aufnahmen“ einer Kamera zeigt Vorschaubilder.
+
 ### v0.8.0 (Geräte ausblenden)
 - `cameras/list` liefert `has_camera` (mind. eine aktive camera-Entität), `hidden` und `hidden_reason` (`"user"` | `"no_camera"` | `null`). Geräte ohne Kamerabild (z. B. **Reolink Chime**) gelten automatisch als ausgeblendet (`no_camera`).
 - Clip-Auslöser werden nur noch für Geräte mit Kamera angelegt; ein schon vorhandener eigener Clip-Auslöser (`kamera_zentrale_<device_id>_clip_trigger`) eines Geräts ohne Kamera wird beim Setup aus der Entity-Registry entfernt.

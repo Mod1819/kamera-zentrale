@@ -164,7 +164,8 @@ def test_list_local(media):
     _touch(media / "Garten" / "event_20261101100000.mp4")
     _touch(media / "Garten" / "fremd.mp4")
     assert clips.list_local(media, "Garten") == [
-        {"filename": DAY, "time": "2026-11-02T08:00:00"}, {"filename": "event_20261101100000.mp4", "time": "2026-11-01T10:00:00"}]
+        {"filename": DAY, "time": "2026-11-02T08:00:00", "thumb": False},
+        {"filename": "event_20261101100000.mp4", "time": "2026-11-01T10:00:00", "thumb": False}]
     assert clips.list_local(media, "Nix") == [] and clips.list_local(media, "../x") == []
 
 
@@ -226,3 +227,132 @@ async def test_setup_cleans_with_option(hass, media):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert not (media / "Garten" / DAY).exists()
+
+
+# ---------- v0.9.0: Vorschaubilder + Alle Aufnahmen ----------
+
+def test_parse_autoindex_thumb():
+    html = ('<a href="event_20261102080000.mp4"></a><a href="event_20261102080000.jpg"></a>'
+            '<a href="event_20261101100000.mp4"></a><a href="event_20261103000000.jpg"></a>')
+    assert clips.parse_autoindex(html) == [
+        {"filename": "event_20261102080000.mp4", "time": "2026-11-02T08:00:00", "thumb": True},
+        {"filename": "event_20261101100000.mp4", "time": "2026-11-01T10:00:00", "thumb": False}]
+
+
+def test_list_local_thumb_and_cleanup_jpg(media):
+    _touch(media / "Garten" / DAY)
+    _touch(media / "Garten" / DAY.replace(".mp4", ".jpg"))
+    _touch(media / "Garten" / "event_20261101100000.mp4")
+    assert [c["thumb"] for c in clips.list_local(media, "Garten")] == [True, False]
+    old = time.time() - 30 * 86400
+    for n in (DAY, DAY.replace(".mp4", ".jpg")):
+        os.utime(media / "Garten" / n, (old, old))
+    clips.cleanup(media, 7)
+    assert not (media / "Garten" / DAY.replace(".mp4", ".jpg")).exists()
+
+
+async def test_view_jpg(hass, hass_client, media):
+    await _setup(hass)
+    jpg = DAY.replace(".mp4", ".jpg")
+    _touch(media / "Garten" / jpg)
+    c = await hass_client()
+    r = await c.get(f"/api/{DOMAIN}/clip/Garten/{jpg}?source=verbund")
+    assert r.status == 200 and r.headers["Content-Type"] == "image/jpeg" and r.headers["Cache-Control"] == "max-age=86400"
+    assert (await c.get(f"/api/{DOMAIN}/clip/Garten/event_1.jpg?source=verbund")).status == 400
+    assert (await c.get(f"/api/{DOMAIN}/clip/Garten/event_20261102080001.jpg?source=verbund")).status == 404
+    assert clips.valid_filename(jpg) and not clips.valid_filename("../" + jpg)
+
+
+async def test_clips_all(hass, hass_ws_client, cams, media):
+    await _setup(hass)
+    _touch(media / "Hof" / "event_20261104090000.mp4")
+    ftp = {"Garten": [{"filename": DAY, "time": "2026-11-02T08:00:00", "thumb": True}],
+           "Gartenhaus": [{"filename": "event_20261103000000.mp4", "time": "2026-11-03T00:00:00", "thumb": False}]}
+
+    async def fake(_s, _b, folder):
+        if folder == "Hof":
+            raise TimeoutError("weg")
+        return ftp[folder]
+
+    ws = await hass_ws_client(hass)
+    with patch("custom_components.kamera_zentrale.clips.list_clips", side_effect=fake):
+        await ws.send_json({"id": 1, "type": f"{DOMAIN}/clips/all"})
+        res = (await ws.receive_json())["result"]
+        assert [c["camera_name"] for c in res["clips"]] == ["Gartenhaus", "Garten"]
+        assert res["clips"][1] == {"camera_id": cams["Garten"].id, "camera_name": "Garten", "folder": "Garten", "filename": DAY,
+                                   "time": "2026-11-02T08:00:00", "thumb": True, "source": "ftp"}
+        assert res["errors"] == [{"camera_id": cams["Hof"].id, "message": "weg"}]
+        # Hof ausblenden -> kein Fehler mehr; mit include_hidden wieder dabei
+        await hass.data[DOMAIN]["settings"].async_set_hidden(cams["Hof"].id, True)
+        await ws.send_json({"id": 2, "type": f"{DOMAIN}/clips/all"})
+        assert (await ws.receive_json())["result"]["errors"] == []
+        await ws.send_json({"id": 3, "type": f"{DOMAIN}/clips/all", "include_hidden": True})
+        assert len((await ws.receive_json())["result"]["errors"]) == 1
+
+
+async def test_clips_all_max_300(hass, hass_ws_client, cams, media):
+    await _setup(hass)
+    many = [{"filename": f"event_20261101{i // 60:02d}{i % 60:02d}00.mp4", "time": f"2026-11-01T{i // 60:02d}:{i % 60:02d}:00", "thumb": False}
+            for i in range(200)]
+    ws = await hass_ws_client(hass)
+    with patch("custom_components.kamera_zentrale.clips.list_clips", AsyncMock(return_value=many)):
+        await ws.send_json({"id": 1, "type": f"{DOMAIN}/clips/all"})
+        assert len((await ws.receive_json())["result"]["clips"]) == 300
+
+
+async def test_make_thumb_ffmpeg_mocked(hass, media):
+    mp4 = media / "Garten" / DAY
+    _touch(mp4)
+    calls = []
+
+    class Proc:
+        returncode = 0
+
+        async def wait(self):
+            mp4.with_suffix(".jpg").write_bytes(b"jpg")
+
+    async def fake_exec(*cmd, **kw):
+        calls.append(cmd)
+        return Proc()
+
+    with patch.dict("sys.modules", {"homeassistant.components.ffmpeg": SimpleNamespace(
+            get_ffmpeg_manager=lambda _h: SimpleNamespace(binary="ffmpeg"))}), \
+            patch("asyncio.create_subprocess_exec", fake_exec):
+        assert await clips.make_thumb(hass, mp4)
+    assert calls[0][0] == "ffmpeg" and "-ss" in calls[0] and "scale=480:-2" in calls[0] and calls[0][-1] == str(mp4.with_suffix(".jpg"))
+    assert len(calls) == 1
+
+
+async def test_make_thumb_fallback_without_seek(hass, media):
+    mp4 = media / "Garten" / DAY
+    _touch(mp4)
+    calls = []
+
+    class Proc:
+        def __init__(self, ok):
+            self.returncode = 0 if ok else 1
+
+        async def wait(self):
+            if self.returncode == 0:
+                mp4.with_suffix(".jpg").write_bytes(b"jpg")
+
+    async def fake_exec(*cmd, **kw):
+        calls.append(cmd)
+        return Proc(len(calls) == 2)
+
+    with patch.dict("sys.modules", {"homeassistant.components.ffmpeg": SimpleNamespace(
+            get_ffmpeg_manager=lambda _h: SimpleNamespace(binary="ffmpeg"))}), \
+            patch("asyncio.create_subprocess_exec", fake_exec):
+        assert await clips.make_thumb(hass, mp4)
+    assert "-ss" in calls[0] and "-ss" not in calls[1]
+
+
+async def test_record_schedules_thumb(hass, mgr, cams, media):
+    async_mock_service(hass, "camera", "record")
+    await mgr.async_save(validate_rule(rec(cams, "Garten", "Gartenhaus", duration_seconds=20)))
+    with patch("custom_components.kamera_zentrale.clips.make_thumb", AsyncMock()) as mt:
+        await set_state(hass, cams["Garten"].trig, "on")
+        await tick(hass, 24)
+        assert mt.call_count == 0
+        await tick(hass, 27)
+    assert mt.call_count == 1 and mt.call_args.args[1].parent.name == "Gartenhaus"

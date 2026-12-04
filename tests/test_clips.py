@@ -16,8 +16,8 @@ HTML = '''<html><body><a href="../">../</a>
 
 def test_parse_sorted_newest_first():
     assert clips.parse_autoindex(HTML) == [
-        {"filename": "event_20261102080000.mp4", "time": "2026-11-02T08:00:00"},
-        {"filename": "event_20261101100000.mp4", "time": "2026-11-01T10:00:00"}]
+        {"filename": "event_20261102080000.mp4", "time": "2026-11-02T08:00:00", "thumb": False},
+        {"filename": "event_20261101100000.mp4", "time": "2026-11-01T10:00:00", "thumb": False}]
 
 
 def test_parse_max_200():
