@@ -402,7 +402,7 @@ class LinkManager:
         status["last_trigger"] = dt_util.utcnow().isoformat()
         try:
             dev = dr.async_get(self.hass).async_get(cam)
-            folder = (dev.name_by_user or dev.name or "") if dev else ""
+            folder = clips.folder_name(dev.name_by_user or dev.name) if dev else ""
             if not clips.valid_folder(folder):
                 raise ValueError(f"Ordnername „{folder}“ ungültig")
             stream = pick_stream(er.async_entries_for_device(er.async_get(self.hass), cam))

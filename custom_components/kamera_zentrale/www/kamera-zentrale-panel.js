@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.7.0 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.7.1 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */

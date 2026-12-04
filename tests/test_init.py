@@ -110,5 +110,7 @@ async def test_websocket_clips_list(hass, hass_ws_client):
     assert r["result"]["folder"] == "Garten" and len(r["result"]["clips"]) == 1
     assert lc.await_args.args[1:] == (DEFAULT_CLIP_BASE_URL, "Garten")
     assert (await call(2, camera_id="nix"))["error"]["code"] == "not_found"
-    r = await call(3, camera_id=bad.id)  # ungültiger Ordnername -> leere Liste, kein Netzwerk
-    assert r["result"]["clips"] == []
+    with patch("custom_components.kamera_zentrale.clips.list_clips", AsyncMock(return_value=[])) as lc2:
+        r = await call(3, camera_id=bad.id)  # Leerzeichen/Umlaute -> gültiger Ordnername
+    assert r["result"]["folder"] == "Vor_dem_Haus" and r["result"]["clips"] == []
+    assert lc2.await_args.args[2] == "Vor_dem_Haus"

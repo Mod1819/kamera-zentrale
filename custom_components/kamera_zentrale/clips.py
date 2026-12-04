@@ -22,6 +22,16 @@ _EVENT_HREF = re.compile(r'href="(event_(\d{14})\.mp4)"')
 _PASS_HEADERS = ("Content-Range", "Accept-Ranges", "Content-Length")
 
 
+_UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
+
+
+def folder_name(name: str | None) -> str:
+    """Kamera-Gerätename -> Ordnername der Clip-Ablage (z. B. „Türkamera“ -> „Tuerkamera“, Leerzeichen -> „_“)."""
+    s = (name or "").translate(_UMLAUTE)
+    s = re.sub(r"[^A-Za-z0-9_-]+", "_", s).strip("_")
+    return s
+
+
 def valid_folder(folder: str) -> bool:
     return bool(FOLDER_RE.fullmatch(folder))
 

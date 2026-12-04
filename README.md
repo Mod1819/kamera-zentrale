@@ -6,6 +6,9 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.7.1
+- Kameranamen mit Umlauten/Leerzeichen: Clip-Ordner wird umgeschrieben (z. B. „Türkamera“ → `Tuerkamera`)
+
 ### v0.7.0 (Verbund-Aufnahme + Fix Clip-Auslöser)
 - **Fix:** Der Sensor „Clip-Auslöser“ hängt immer am Reolink-Kameragerät. Landet er an einem anderen Gerät (z. B. dem Service-Gerät „Kamera-Zentrale“), wird er beim Start umgehängt. Neue Sensoren bekommen die entity_id `binary_sensor.<gerätename>_clip_ausloser`; bestehende entity_ids bleiben unverändert. Ein dabei übrig gebliebenes leeres Gerät „Kamera-Zentrale“ kann in HA manuell gelöscht werden.
 - **Aufnahme-Verbund** (Verbund-Seite → „+ Neu“ → Aufnahme-Verbund): Geht der Clip-Auslöser einer Kamera an, nehmen die **anderen** Kameras der Regel per `camera.record` den Stream auf (main_lens_0, sonst sub_lens_0, sonst erste Kamera-Entität). Nützlich für Kameras ohne eigene Aufnahme per API (TrackMix WiFi).

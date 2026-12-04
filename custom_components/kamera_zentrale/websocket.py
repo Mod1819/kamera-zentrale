@@ -47,7 +47,7 @@ async def ws_clips_list(hass, connection, msg):
     if dev is None:
         connection.send_error(msg["id"], "not_found", "Kamera unbekannt")
         return
-    folder = dev.name_by_user or dev.name or ""
+    folder = clips.folder_name(dev.name_by_user or dev.name)
     try:
         found = await clips.list_clips(async_get_clientsession(hass), clips.base_url(hass), folder)
     except ValueError:

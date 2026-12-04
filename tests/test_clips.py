@@ -79,3 +79,12 @@ async def test_view_rejects_bad_names_and_unauth(nginx, hass_client_no_auth):
     assert (await client.get("/api/kamera_zentrale/clip/a%20b/latest.mp4")).status == 400
     anon = await hass_client_no_auth()
     assert (await anon.get("/api/kamera_zentrale/clip/Garten/event_20261102080000.mp4")).status == 401
+
+
+def test_folder_name_umlaute_und_leerzeichen():
+    from custom_components.kamera_zentrale.clips import folder_name, valid_folder
+    assert folder_name("Türkamera") == "Tuerkamera"
+    assert folder_name("Vor dem Haus") == "Vor_dem_Haus"
+    assert folder_name("Garten") == "Garten"
+    assert folder_name("Größe/../x") == "Groesse_x"
+    assert all(valid_folder(folder_name(n)) for n in ("Türkamera", "Vor dem Haus", "Garten"))
