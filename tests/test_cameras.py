@@ -42,3 +42,14 @@ def test_classify_uses_entity_id_without_translation_key():
 
 def test_device_without_entities():
     assert group_cameras([DEVS[0]], [])[0]["groups"] == []
+
+
+def test_has_camera_hidden_reason():
+    devs = DEVS + [{"id": "c", "name": "Chime"}, {"id": "d", "name": "Aus"}]
+    ents = ENTS + [ent("c", "switch.chime_vol", "volume"), ent("d", "camera.aus", disabled=True)]
+    by = {c["id"]: c for c in group_cameras(devs, ents, {"a", "c"})}
+    assert (by["a"]["has_camera"], by["a"]["hidden"], by["a"]["hidden_reason"]) == (True, True, "user")
+    assert (by["b"]["has_camera"], by["b"]["hidden"], by["b"]["hidden_reason"]) == (True, False, None)
+    # kein Kamerabild: no_camera hat Vorrang vor user
+    assert (by["c"]["has_camera"], by["c"]["hidden"], by["c"]["hidden_reason"]) == (False, True, "no_camera")
+    assert by["d"]["hidden_reason"] == "no_camera"  # nur deaktivierte camera-Entität

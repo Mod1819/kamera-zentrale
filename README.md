@@ -6,6 +6,12 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.8.0 (Geräte ausblenden)
+- `cameras/list` liefert `has_camera` (mind. eine aktive camera-Entität), `hidden` und `hidden_reason` (`"user"` | `"no_camera"` | `null`). Geräte ohne Kamerabild (z. B. **Reolink Chime**) gelten automatisch als ausgeblendet (`no_camera`).
+- Clip-Auslöser werden nur noch für Geräte mit Kamera angelegt; ein schon vorhandener eigener Clip-Auslöser (`kamera_zentrale_<device_id>_clip_trigger`) eines Geräts ohne Kamera wird beim Setup aus der Entity-Registry entfernt.
+- Manuell ausblenden: HA-Store `kamera_zentrale.settings` (`{"hidden": [device_id, …]}`), WebSocket `kamera_zentrale/settings/get` und `settings/set_hidden {camera_id, hidden}` (Admin).
+- Panel: Übersicht zeigt nur sichtbare Kameras; unten aufklappbar „Ausgeblendet (n) anzeigen“ mit Grund und „Einblenden“ (nur bei `user`). In der Detailansicht Schalter „In Übersicht anzeigen“ (Admin). Verbund-Auswahl: von dir ausgeblendete bleiben wählbar, Geräte ohne Kamerabild nicht.
+
 ### v0.7.1
 - Kameranamen mit Umlauten/Leerzeichen: Clip-Ordner wird umgeschrieben (z. B. „Türkamera“ → `Tuerkamera`)
 

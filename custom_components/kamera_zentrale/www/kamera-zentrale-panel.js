@@ -97,6 +97,11 @@ const GROUP_TITLES = { members: "Mitglieder (schalten sich gegenseitig)", follow
 // Vorschläge für Auslöser: Clip-Auslöser/Person-Sensoren der Kameras, Ring-Bewegung
 const TRIG_HINT = /clip_ausloser|clip_trigger|person|ring.*(motion|bewegung)|(motion|bewegung).*ring/;
 
+/** Übersicht: nur nicht ausgeblendete Kameras. */
+function visibleCameras(cams) { return (cams || []).filter((c) => !c.hidden); }
+/** Auswahl (Verbund): von Hand Ausgeblendete bleiben wählbar, Geräte ohne Kamerabild nicht. */
+function pickableCameras(cams) { return (cams || []).filter((c) => c.has_camera !== false); }
+
 class KameraZentralePanel extends HTMLElement {
   constructor() {
     super();
@@ -302,8 +307,10 @@ class KameraZentralePanel extends HTMLElement {
 
   _overviewHtml() {
     const head = `<div class="ov-head"><h1>Kameras</h1><button class="btn-pill ghost" data-links><ha-icon icon="mdi:link-variant"></ha-icon> Verbund</button></div>`;
-    if (!this._cameras.length) return `${head}<p class="muted">Keine Reolink-Kameras gefunden.</p>`;
-    const tiles = this._cameras.map((c) => {
+    const visible = visibleCameras(this._cameras);
+    const hiddenList = this._cameras.filter((c) => c.hidden);
+    if (!visible.length && !hiddenList.length) return `${head}<p class="muted">Keine Reolink-Kameras gefunden.</p>`;
+    const tiles = visible.map((c) => {
       const live = this._liveEntity(c, true);
       const st = live && this._state(live.entity_id);
       const online = st && st.state !== "unavailable";
@@ -312,7 +319,24 @@ class KameraZentralePanel extends HTMLElement {
         <div class="meta"><b>${esc(c.name)}</b><span class="dot ${online ? "on" : "off"}"></span>${online ? "online" : "offline"}</div>
       </div>`;
     });
-    return `${head}<div class="grid">${tiles.join("")}</div>`;
+    return `${head}<div class="grid">${tiles.join("")}</div>${this._hiddenHtml(hiddenList)}`;
+  }
+
+  _hiddenHtml(list) {
+    if (!list.length) return "";
+    const admin = this._isAdmin();
+    const rows = list.map((c) => `<div class="pick-row"><span>${esc(c.name)} <span class="muted">${c.hidden_reason === "user" ? "von dir ausgeblendet" : "kein Kamerabild"}</span></span>${
+      c.hidden_reason === "user" && admin ? `<button class="btn-pill ghost" data-unhide="${esc(c.id)}">Einblenden</button>` : ""}</div>`).join("");
+    return `<details class="hidden-list"${this._hiddenOpen ? " open" : ""}><summary class="hint">Ausgeblendet (${list.length}) anzeigen</summary>${rows}</details>`;
+  }
+
+  async _setHidden(id, hidden) {
+    try {
+      await this._hass.callWS({ type: `${DOMAIN}/settings/set_hidden`, camera_id: id, hidden });
+      const res = await this._hass.callWS({ type: `${DOMAIN}/cameras/list` });
+      this._cameras = res.cameras;
+    } catch (e) { this._error = e.message || String(e); }
+    this._render();
   }
 
   _detailHtml(cam) {
@@ -322,6 +346,7 @@ class KameraZentralePanel extends HTMLElement {
     const nav = tabs.map(([k, l]) => `<button class="tab ${k === this._tab ? "act" : ""}" data-tab="${k}">${l}</button>`).join("");
     return `<div class="head"><button class="back-btn" data-back>‹ Kameras</button><div class="head-title"><h1>${esc(cam.name)}</h1>
       <p class="subhead">${esc(cam.model || "")} ${esc(cam.sw_version || "")}</p></div></div>
+      ${this._isAdmin() ? `<div class="ctrls"><div class="ctrl"><label>In Übersicht anzeigen</label><div class="in"><label class="toggle-wrap"><input type="checkbox" class="toggle" data-show-ov${cam.hidden_reason === "user" ? "" : " checked"}${cam.hidden_reason === "no_camera" ? " disabled" : ""}><div class="toggle-track"></div></label></div></div></div>` : ""}
       <div class="tabs-seg">${nav}</div>
       ${this._error ? `<div class="toast err" id="toast-err">${esc(this._error)}</div>` : ""}
       <div class="body">${this._tabHtml(cam)}</div>`;
@@ -510,7 +535,7 @@ class KameraZentralePanel extends HTMLElement {
       <h2>Neu anlegen</h2><div class="sheet-btns"><button class="btn-pill" data-new-kind="link">Kopplung (Wenn → Dann)</button>
       <button class="btn-pill" data-new-kind="group">Licht-Verbund</button>
       <button class="btn-pill" data-new-kind="record">Aufnahme-Verbund (Kameras nehmen gemeinsam auf)</button></div></div>` : "";
-    const cams = this._cameras || [];
+    const cams = pickableCameras(this._cameras);
     const rsug = admin && cams.length >= 2 && !L.rules.some((r) => r.kind === "record")
       ? `<div class="section"><h3>Vorschlag</h3><div class="ctrls"><div class="ctrl"><label>${esc(RECORD_SUGGESTION.name)}</label>
         <div class="in"><button class="btn-pill" data-rec-sug>Anlegen</button></div></div></div></div>` : "";
@@ -626,7 +651,7 @@ class KameraZentralePanel extends HTMLElement {
 
   _recordSheetHtml() {
     const d = this._sheet;
-    const rows = (this._cameras || []).map((c) => `<div class="pick-row" data-rpick="${esc(c.id)}"><span>${esc(c.name)}</span><span class="chk">${d.cameras.includes(c.id) ? "✓" : ""}</span></div>`).join("");
+    const rows = pickableCameras(this._cameras).map((c) => `<div class="pick-row" data-rpick="${esc(c.id)}"><span>${esc(c.name)}</span><span class="chk">${d.cameras.includes(c.id) ? "✓" : ""}</span></div>`).join("");
     return `<div class="backdrop" data-sh-cancel></div><div class="sheet" role="dialog" aria-label="Aufnahme-Verbund">
       <h2>${d.id ? "Aufnahme-Verbund bearbeiten" : "Neuer Aufnahme-Verbund"}</h2>
       <label class="fld">Name<input type="text" class="txt" data-sh="name" maxlength="60" value="${esc(d.name)}"></label>
@@ -692,7 +717,7 @@ class KameraZentralePanel extends HTMLElement {
     $("[data-choose-cancel]", (el) => el.addEventListener("click", () => { this._choose = false; this._linksRender(); }));
     $("[data-new-kind]", (el) => el.addEventListener("click", () => { this._choose = false; this._sheetOpen(null, el.dataset.newKind); }));
     $("[data-rec-sug]", (el) => el.addEventListener("click", async () => {
-      const cameras = (this._cameras || []).map((c) => c.id);
+      const cameras = pickableCameras(this._cameras).map((c) => c.id);
       if (await this._linkCall("save", { rule: { ...RECORD_SUGGESTION, cameras } })) this._loadLinks(false);
     }));
     $("[data-group-sug]", async (el) => el.addEventListener("click", async () => {
@@ -1007,6 +1032,9 @@ class KameraZentralePanel extends HTMLElement {
     const $ = (sel, fn) => root.querySelectorAll(sel).forEach(fn);
     $("[data-open]", (el) => el.addEventListener("click", () => { this._cam = el.dataset.open; this._tab = "live"; this._error = ""; this._render(); }));
     $("[data-back]", (el) => el.addEventListener("click", () => { this._atStop(); this._cam = null; this._clips = null; this._clipSrc = ""; this._clipNote = ""; this._error = ""; this._render(); }));
+    $("[data-unhide]", (el) => el.addEventListener("click", () => this._setHidden(el.dataset.unhide, false)));
+    $("[data-show-ov]", (el) => el.addEventListener("change", () => this._setHidden(this._cam, !el.checked)));
+    $(".hidden-list", (el) => el.addEventListener("toggle", () => { this._hiddenOpen = el.open; }));
     $("[data-lens]", (el) => el.addEventListener("click", () => this._selectLens(this._camera(), Number(el.dataset.lens))));
     $("[data-links]", (el) => el.addEventListener("click", () => { this._page = "links"; this._error = ""; this._loadLinks(); }));
     $("[data-links-back]", (el) => el.addEventListener("click", () => { this._page = null; this._sheet = null; this._render(); }));
@@ -1263,6 +1291,8 @@ const STYLE = `
   .toggle:checked ~ .toggle-track::after { left: 22px; }
   .toggle:disabled ~ .toggle-track { opacity: 0.5; }
 
+  .hidden-list { margin-top: 16px; }
+  .hidden-list summary { cursor: pointer; }
   .hint { font-size: 0.75em; color: var(--secondary-text-color, #999); margin: 8px 4px 0; }
   .det-table { width: 100%; border-collapse: collapse; }
   .det-table th { font-size: 0.8125em; font-weight: 600; color: var(--secondary-text-color, #999); padding: 12px 16px 6px; text-align: center; }

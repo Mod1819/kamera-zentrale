@@ -114,3 +114,33 @@ async def test_websocket_clips_list(hass, hass_ws_client):
         r = await call(3, camera_id=bad.id)  # Leerzeichen/Umlaute -> gültiger Ordnername
     assert r["result"]["folder"] == "Vor_dem_Haus" and r["result"]["clips"] == []
     assert lc2.await_args.args[2] == "Vor_dem_Haus"
+
+
+async def test_websocket_settings_hidden(hass, hass_ws_client, hass_read_only_access_token):
+    await _setup(hass)
+    rl = MockConfigEntry(domain="reolink", data={})
+    rl.add_to_hass(hass)
+    d = dr.async_get(hass).async_get_or_create(config_entry_id=rl.entry_id, identifiers={("reolink", "1")}, name="Garten")
+    er.async_get(hass).async_get_or_create("camera", "reolink", "c1", device_id=d.id, config_entry=rl, suggested_object_id="garten")
+    ws = await hass_ws_client(hass)
+
+    async def call(i, kind, **kw):
+        await ws.send_json({"id": i, "type": f"{DOMAIN}/{kind}", **kw})
+        return await ws.receive_json()
+
+    assert (await call(1, "settings/get"))["result"] == {"hidden": []}
+    assert (await call(2, "settings/set_hidden", camera_id="nix", hidden=True))["error"]["code"] == "not_found"
+    assert (await call(3, "settings/set_hidden", camera_id=d.id, hidden=True))["result"] == {"hidden": [d.id]}
+    cam = (await call(4, "cameras/list"))["result"]["cameras"][0]
+    assert (cam["has_camera"], cam["hidden"], cam["hidden_reason"]) == (True, True, "user")
+    # Persistenz: neuer Manager liest den Store
+    from custom_components.kamera_zentrale.settings import Settings
+    fresh = Settings(hass)
+    await fresh.async_load()
+    assert fresh.hidden == {d.id}
+    # Admin-Pflicht
+    ro = await hass_ws_client(hass, hass_read_only_access_token)
+    await ro.send_json({"id": 1, "type": f"{DOMAIN}/settings/set_hidden", "camera_id": d.id, "hidden": False})
+    assert (await ro.receive_json())["error"]["code"] == "unauthorized"
+    assert (await call(5, "settings/get"))["result"] == {"hidden": [d.id]}
+    assert (await call(6, "settings/set_hidden", camera_id=d.id, hidden=False))["result"] == {"hidden": []}

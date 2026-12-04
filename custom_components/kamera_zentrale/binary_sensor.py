@@ -56,6 +56,11 @@ def source_map(entries: list[er.RegistryEntry]) -> dict[str, str]:
     return res
 
 
+def has_camera(entries: list[er.RegistryEntry]) -> bool:
+    """Mindestens eine nicht deaktivierte camera-Entität (sonst z. B. Reolink Chime)."""
+    return any(e.domain == "camera" and e.disabled_by is None for e in entries)
+
+
 def _sources(hass: HomeAssistant, device_id: str) -> dict[str, str]:
     return source_map(er.async_entries_for_device(er.async_get(hass), device_id))
 
@@ -67,10 +72,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     def add_missing(_now=None) -> None:
         new = []
         reolink = {e.entry_id for e in hass.config_entries.async_entries(REOLINK_DOMAIN)}
+        ereg = er.async_get(hass)
         for dev in dr.async_get(hass).devices.values():
             if dev.id in known or not reolink.intersection(set(dev.config_entries)):
                 continue
-            if _sources(hass, dev.id):  # nur Geräte mit Erkennungssensoren (Kameras)
+            entries = er.async_entries_for_device(ereg, dev.id)
+            if not has_camera(entries):  # z. B. Chime: kein Clip-Auslöser, eigenen alten Eintrag entfernen
+                if old := ereg.async_get_entity_id("binary_sensor", DOMAIN, f"{DOMAIN}_{dev.id}_clip_trigger"):
+                    ereg.async_remove(old)
+                continue
+            if source_map(entries):  # nur Geräte mit Erkennungssensoren (Kameras)
                 known.add(dev.id)
                 new.append(ClipTrigger(dev))
         if new:

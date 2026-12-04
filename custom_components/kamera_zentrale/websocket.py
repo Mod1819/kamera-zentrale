@@ -4,6 +4,8 @@
   kamera_zentrale/clips/list {camera_id}  (FTP-Clips + lokale Verbund-Clips, Feld source: ftp|verbund)
   kamera_zentrale/detection/get {camera_id}
   kamera_zentrale/detection/set {camera_id, action, type, enable}  (nur Admin; schreibt an die Kamera)
+  kamera_zentrale/settings/get
+  kamera_zentrale/settings/set_hidden {camera_id, hidden}  (nur Admin; Gerät in der Übersicht ausblenden)
   kamera_zentrale/links/list
   kamera_zentrale/links/save {rule}  /links/delete {rule_id}  /links/test {rule_id}  (nur Admin)
 """
@@ -30,6 +32,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_clips_list)
     websocket_api.async_register_command(hass, ws_detection_get)
     websocket_api.async_register_command(hass, ws_detection_set)
+    websocket_api.async_register_command(hass, ws_settings_get)
+    websocket_api.async_register_command(hass, ws_settings_set_hidden)
     for cmd in (ws_links_list, ws_links_save, ws_links_delete, ws_links_test):
         websocket_api.async_register_command(hass, cmd)
 
@@ -37,7 +41,33 @@ def async_register(hass: HomeAssistant) -> None:
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/cameras/list"})
 @callback
 def ws_cameras_list(hass, connection, msg):
-    connection.send_result(msg["id"], {"cameras": cameras.async_collect(hass)})
+    st = hass.data.get(DOMAIN, {}).get("settings")
+    connection.send_result(msg["id"], {"cameras": cameras.async_collect(hass, st.hidden if st else frozenset())})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/settings/get"})
+@callback
+def ws_settings_get(hass, connection, msg):
+    if st := hass.data.get(DOMAIN, {}).get("settings"):
+        connection.send_result(msg["id"], st.async_get())
+    else:
+        connection.send_error(msg["id"], "not_loaded", "Kamera-Zentrale nicht geladen")
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/settings/set_hidden", vol.Required("camera_id"): str, vol.Required("hidden"): bool,
+})
+@websocket_api.async_response
+async def ws_settings_set_hidden(hass, connection, msg):
+    if not (st := hass.data.get(DOMAIN, {}).get("settings")):
+        connection.send_error(msg["id"], "not_loaded", "Kamera-Zentrale nicht geladen")
+        return
+    if dr.async_get(hass).async_get(msg["camera_id"]) is None:
+        connection.send_error(msg["id"], "not_found", "Kamera unbekannt")
+        return
+    await st.async_set_hidden(msg["camera_id"], msg["hidden"])
+    connection.send_result(msg["id"], st.async_get())
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/clips/list", vol.Required("camera_id"): str})

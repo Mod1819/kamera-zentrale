@@ -144,3 +144,23 @@ def test_pick_clip_ignores_verbund():
     r = subprocess.run(["node", "-e", prog], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["clip"]["filename"] == "event_20261102080030.mp4"  # Verbund-Clip (näher) wird übergangen
+
+
+def _js(expr):
+    import json
+    prog = (
+        "const vm=require('vm'),fs=require('fs');const c=vm.createContext({HTMLElement:class{},"
+        "customElements:{define(){}},location:{search:''},URLSearchParams});"
+        f"vm.runInContext(fs.readFileSync({json.dumps(str(JS))},'utf8'),c);"
+        f"console.log(JSON.stringify(vm.runInContext({json.dumps(expr)},c)));"
+    )
+    r = subprocess.run(["node", "-e", prog], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_visible_and_pickable_cameras():
+    cams = ('[{id:"a",hidden:false,has_camera:true},{id:"b",hidden:true,hidden_reason:"user",has_camera:true},'
+            '{id:"c",hidden:true,hidden_reason:"no_camera",has_camera:false}]')
+    assert _js(f"visibleCameras({cams}).map(c=>c.id)") == ["a"]
+    assert _js(f"pickableCameras({cams}).map(c=>c.id)") == ["a", "b"]

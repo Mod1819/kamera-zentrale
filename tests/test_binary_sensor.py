@@ -49,6 +49,7 @@ async def _env(hass, ftp=None, fail=False):
     rl.add_to_hass(hass)
     dev = dr.async_get(hass).async_get_or_create(config_entry_id=rl.entry_id, identifiers={("reolink", "1_ch0")}, name="Garten")
     ereg = er.async_get(hass)
+    ereg.async_get_or_create("camera", "reolink", "cam", device_id=dev.id, config_entry=rl, suggested_object_id="garten")
     for key in ("person", "vehicle", "pet", "motion"):
         ereg.async_get_or_create("binary_sensor", "reolink", key, device_id=dev.id, config_entry=rl,
                                  translation_key=key, suggested_object_id=f"garten_{key}")
@@ -182,6 +183,7 @@ async def test_sensor_on_reolink_device_and_new_camera_entity_id(hass):
     # neue Kamera erscheint nach dem Intervall mit binary_sensor.<name>_clip_ausloser
     rl = hass.config_entries.async_entries("reolink")[0]
     new = dr.async_get(hass).async_get_or_create(config_entry_id=rl.entry_id, identifiers={("reolink", "2_ch0")}, name="Vor dem Haus")
+    ereg.async_get_or_create("camera", "reolink", "c2", device_id=new.id, config_entry=rl, suggested_object_id="vor")
     ereg.async_get_or_create("binary_sensor", "reolink", "p2", device_id=new.id, config_entry=rl,
                              translation_key="person", suggested_object_id="vor_person")
     with patch(GET, AsyncMock(return_value=matrix(people=True))):
@@ -195,6 +197,7 @@ async def test_existing_entity_id_kept(hass):
     rl = MockConfigEntry(domain="reolink", data={})
     rl.add_to_hass(hass)
     dev = dr.async_get(hass).async_get_or_create(config_entry_id=rl.entry_id, identifiers={("reolink", "1_ch0")}, name="Garten")
+    ereg.async_get_or_create("camera", "reolink", "c", device_id=dev.id, config_entry=rl, suggested_object_id="garten")
     ereg.async_get_or_create("binary_sensor", "reolink", "p", device_id=dev.id, config_entry=rl,
                              translation_key="person", suggested_object_id="garten_person")
     ereg.async_get_or_create("binary_sensor", "kamera_zentrale", f"kamera_zentrale_{dev.id}_clip_trigger",
@@ -215,3 +218,23 @@ async def test_device_migrated_from_service_device(hass):
         dev, _, _ = await _env(hass, dict(people=True))
     e = er.async_get(hass).async_get("binary_sensor.garten_clip_ausloser")  # Name unabhängig vom (falschen) Gerät
     assert e is not None and e.device_id == dev.id
+
+
+async def test_no_clip_trigger_for_device_without_camera_and_cleanup(hass):
+    """Chime: Erkennungssensor, aber keine camera-Entität -> kein Clip-Auslöser, alter eigener Eintrag wird entfernt."""
+    ereg = er.async_get(hass)
+    rl = MockConfigEntry(domain="reolink", data={})
+    rl.add_to_hass(hass)
+    chime = dr.async_get(hass).async_get_or_create(config_entry_id=rl.entry_id, identifiers={("reolink", "chime")}, name="Reolink Chime")
+    ereg.async_get_or_create("binary_sensor", "reolink", "cp", device_id=chime.id, config_entry=rl,
+                             translation_key="person", suggested_object_id="chime_person")
+    ereg.async_get_or_create("binary_sensor", "reolink", "cc", device_id=chime.id, config_entry=rl,
+                             suggested_object_id="chime_fremd")  # fremder Eintrag bleibt
+    ereg.async_get_or_create("binary_sensor", "kamera_zentrale", f"kamera_zentrale_{chime.id}_clip_trigger",
+                             device_id=chime.id, suggested_object_id="reolink_chime_clip_ausloser")
+    hass.config.components.add("frontend")
+    with patch(GET, AsyncMock(return_value=matrix(people=True))):
+        await _setup(hass, frontend=False)
+        await hass.async_block_till_done()
+    assert ereg.async_get("binary_sensor.reolink_chime_clip_ausloser") is None
+    assert ereg.async_get("binary_sensor.chime_fremd") is not None and ereg.async_get("binary_sensor.chime_person") is not None

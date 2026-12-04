@@ -10,7 +10,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 
-from . import clips, links, panel, websocket
+from . import clips, links, panel, settings, websocket
 from .const import DOMAIN
 
 PLATFORMS = [Platform.BINARY_SENSOR]
@@ -32,6 +32,9 @@ async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     await panel.async_register_panel(hass)
+    st = settings.Settings(hass)
+    await st.async_load()
+    hass.data.setdefault(DOMAIN, {})["settings"] = st
     mgr = links.LinkManager(hass)
     await mgr.async_load()
     hass.data.setdefault(DOMAIN, {})["links"] = mgr
@@ -48,6 +51,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     panel.async_remove_panel(hass)
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    hass.data.get(DOMAIN, {}).pop("settings", None)
     if mgr := hass.data.get(DOMAIN, {}).pop("links", None):
         mgr.async_unload()
     return ok

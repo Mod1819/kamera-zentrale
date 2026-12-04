@@ -40,8 +40,13 @@ def classify(entity: dict[str, Any]) -> str:
     return "sonstiges"
 
 
-def group_cameras(devices: list[dict[str, Any]], entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Geräte + Entitäten -> [{id,name,model,sw_version,groups:[{key,entities:[...]}]}], nach Name sortiert."""
+def group_cameras(
+    devices: list[dict[str, Any]], entities: list[dict[str, Any]], hidden: set[str] | frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """Geräte + Entitäten -> [{id,name,model,sw_version,has_camera,hidden,hidden_reason,groups}], nach Name sortiert.
+
+    Geräte ohne (aktive) camera-Entität gelten als ausgeblendet (`no_camera`), sonst nach `hidden` (`user`).
+    """
     by_device: dict[str, list[dict[str, Any]]] = {}
     for ent in entities:
         if ent.get("disabled"):
@@ -55,17 +60,22 @@ def group_cameras(devices: list[dict[str, Any]], entities: list[dict[str, Any]])
             buckets[classify(ent)].append({
                 k: ent.get(k) for k in ("entity_id", "domain", "translation_key", "name")
             })
+        has_camera = bool(buckets["live"])
+        reason = "no_camera" if not has_camera else "user" if dev["id"] in hidden else None
         result.append({
             "id": dev["id"],
             "name": dev["name"],
             "model": dev.get("model"),
             "sw_version": dev.get("sw_version"),
+            "has_camera": has_camera,
+            "hidden": reason is not None,
+            "hidden_reason": reason,
             "groups": [{"key": g, "entities": buckets[g]} for g in GROUPS if buckets[g]],
         })
     return sorted(result, key=lambda d: d["name"].lower())
 
 
-def async_collect(hass: HomeAssistant) -> list[dict[str, Any]]:
+def async_collect(hass: HomeAssistant, hidden: set[str] | frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """Alle Geräte der Reolink-Config-Entries samt Entitäten aus den Registries."""
     dev_reg = dr.async_get(hass)
     ent_reg = er.async_get(hass)
@@ -84,4 +94,4 @@ def async_collect(hass: HomeAssistant) -> list[dict[str, Any]]:
                 "translation_key": ent.translation_key, "name": ent.name or ent.original_name,
                 "disabled": ent.disabled_by is not None,
             })
-    return group_cameras(devices, entities)
+    return group_cameras(devices, entities, hidden)
