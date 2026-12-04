@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.7.1 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.10.0 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -113,6 +113,114 @@ function visibleCameras(cams) { return (cams || []).filter((c) => !c.hidden); }
 /** Auswahl (Verbund): von Hand Ausgeblendete bleiben wählbar, Geräte ohne Kamerabild nicht. */
 function pickableCameras(cams) { return (cams || []).filter((c) => c.has_camera !== false); }
 
+// ---------- Zoom/Pan (v0.10.0): reine Funktionen ----------
+const ZOOM_MIN = 1, ZOOM_MAX = 6, ZOOM_DOUBLE = 2.5, ZOOM_WHEEL = 1.15;
+/** Zustand {s,x,y} begrenzen: Skala 1–6; Inhalt (w×h, transform-origin 0 0) darf die Ränder nicht verlassen; bei s==1 immer x=y=0. */
+function clampPan(state, w, h) {
+  const s = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, state.s));
+  if (s <= 1) return { s: 1, x: 0, y: 0 };
+  return { s, x: Math.min(0, Math.max(w - w * s, state.x)), y: Math.min(0, Math.max(h - h * s, state.y)) };
+}
+/** Skala um `factor` ändern, sodass der Punkt (px,py) (Container-Koordinaten) unter dem Finger bleibt; Ergebnis geklemmt. */
+function zoomAt(state, factor, px, py, w, h) {
+  const s = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, state.s * factor));
+  const k = s / state.s;
+  return clampPan({ s, x: px - (px - state.x) * k, y: py - (py - state.y) * k }, w, h);
+}
+/** Zwei-Finger-Schritt: prev/curr = [{x,y},{x,y}] -> {k: Abstandsfaktor, cx,cy: neuer Mittelpunkt, dx,dy: Mittelpunkt-Verschiebung}. */
+function pinchStep(prev, curr) {
+  const dist = (p) => Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+  const mid = (p) => ({ x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 });
+  const d0 = dist(prev), m0 = mid(prev), m1 = mid(curr);
+  return { k: d0 > 0 ? dist(curr) / d0 : 1, cx: m1.x, cy: m1.y, dx: m1.x - m0.x, dy: m1.y - m0.y };
+}
+const fmtClock = (t) => { t = Math.max(0, Math.floor(t || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+const fmtZoom = (s) => `${(Math.round(s * 10) / 10).toString().replace(".", ",")}×`;
+
+/** Zoom/Pan auf `wrap` (Container, overflow:hidden) für `inner` (transformiert). `st` = {s,x,y} (wird in-place geführt, überlebt Neu-Rendern).
+ *  opts: onChange(zoomed), onBusy(bool), onTap() (Antippen bei 1×), scrollY (1-Finger-Scrollen bei 1× erlauben), gestureTarget (iOS-Seitenzoom sperren).
+ *  Zoom-Pille `.zpill` im wrap zeigt die Skala kurz an. */
+function attachZoom(wrap, inner, st, opts = {}) {
+  const pts = new Map(); // pointerId -> {x,y}
+  let prev = null, tap = null, lastTap = null, tapTimer = null, zoomed = null, pillTimer = null, animTimer = null, lastS = st.s;
+  const pill = wrap.querySelector(".zpill");
+  const rel = (e) => { const r = wrap.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const apply = (anim) => {
+    Object.assign(st, clampPan(st, wrap.clientWidth, wrap.clientHeight));
+    if (anim) { inner.style.transition = "transform .2s"; clearTimeout(animTimer); animTimer = setTimeout(() => { inner.style.transition = ""; }, 220); }
+    else if (!animTimer) inner.style.transition = "";
+    inner.style.transform = st.s > 1 ? `translate(${st.x}px,${st.y}px) scale(${st.s})` : "";
+    const z = st.s > 1;
+    wrap.classList.toggle("zoomed", z);
+    wrap.style.touchAction = opts.scrollY && !z ? "pan-y" : "none";
+    if (pill && st.s !== lastS) {
+      pill.textContent = fmtZoom(st.s); pill.classList.add("show");
+      clearTimeout(pillTimer); pillTimer = setTimeout(() => pill.classList.remove("show"), 1500);
+    }
+    lastS = st.s;
+    if (z !== zoomed) { zoomed = z; if (opts.onChange) opts.onChange(z); }
+  };
+  const set = (n, anim) => { Object.assign(st, n); apply(anim); };
+  const zoomBy = (f, px, py, anim) => set(zoomAt(st, f, px, py, wrap.clientWidth, wrap.clientHeight), anim);
+  const busy = (b) => { if (opts.onBusy) opts.onBusy(b); };
+  const ctl = (e) => e.target.closest && e.target.closest(".zctl");
+  wrap.addEventListener("pointerdown", (e) => {
+    if (ctl(e)) return;
+    pts.set(e.pointerId, rel(e));
+    busy(true);
+    if (pts.size === 2) { prev = [...pts.values()].slice(0, 2); tap = null; }
+    else if (pts.size === 1) tap = { t: Date.now(), ...rel(e), moved: 0 };
+    if (pts.size === 2 || st.s > 1) { try { wrap.setPointerCapture(e.pointerId); } catch (x) { /* egal */ } }
+  });
+  wrap.addEventListener("pointermove", (e) => {
+    const o = pts.get(e.pointerId);
+    if (!o) return;
+    const n = rel(e);
+    pts.set(e.pointerId, n);
+    if (pts.size >= 2) {
+      const cur = [...pts.values()].slice(0, 2);
+      const p = pinchStep(prev, cur);
+      // Fokus = vorheriger Mittelpunkt, danach Mittelpunkt-Verschiebung: Inhalt bleibt unter den Fingern
+      const z = zoomAt(st, p.k, (prev[0].x + prev[1].x) / 2, (prev[0].y + prev[1].y) / 2, wrap.clientWidth, wrap.clientHeight);
+      set({ s: z.s, x: z.x + p.dx, y: z.y + p.dy });
+      prev = cur; e.preventDefault();
+    } else if (st.s > 1) {
+      set({ x: st.x + n.x - o.x, y: st.y + n.y - o.y }); e.preventDefault();
+    }
+    if (tap) tap.moved = Math.max(tap.moved, Math.hypot(n.x - tap.x, n.y - tap.y));
+  });
+  const end = (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (pts.size === 0) {
+      if (e.type === "pointerup" && tap && tap.moved < 20 && Date.now() - tap.t < 300) {
+        if (lastTap && tap.t - lastTap.t < 300 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 20) {
+          clearTimeout(tapTimer); lastTap = null;
+          if (st.s > 1) set({ s: 1, x: 0, y: 0 }, true); else zoomBy(ZOOM_DOUBLE, tap.x, tap.y, true);
+        } else {
+          lastTap = tap;
+          if (opts.onTap && st.s <= 1) { clearTimeout(tapTimer); tapTimer = setTimeout(opts.onTap, 300); } // erst nach Ablauf des Doppeltipp-Fensters
+        }
+      }
+      tap = null; busy(false);
+    } else if (pts.size === 1) prev = null;
+  };
+  wrap.addEventListener("pointerup", end);
+  wrap.addEventListener("pointercancel", end);
+  wrap.addEventListener("wheel", (e) => {
+    // Bei 1× scrollt das Mausrad die Seite; Zoom nur per Strg/Trackpad-Pinch (ctrlKey) oder wenn schon gezoomt
+    if (st.s <= 1 && !e.ctrlKey) return;
+    e.preventDefault();
+    const r = wrap.getBoundingClientRect();
+    zoomBy(e.ctrlKey ? Math.exp(-e.deltaY * 0.01) : e.deltaY < 0 ? ZOOM_WHEEL : 1 / ZOOM_WHEEL, e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  const noGesture = (e) => e.preventDefault();
+  [opts.gestureTarget || wrap].forEach((t) => ["gesturestart", "gesturechange", "gestureend"].forEach((n) => t.addEventListener(n, noGesture)));
+  const reset = () => set({ s: 1, x: 0, y: 0 }, true);
+  apply();
+  return { reset, apply };
+}
+
 class KameraZentralePanel extends HTMLElement {
   constructor() {
     super();
@@ -203,7 +311,8 @@ class KameraZentralePanel extends HTMLElement {
   _selectLens(cam, idx) {
     this._lensSet(cam.id, idx);
     const live = this._liveEntity(cam);
-    const box = this.shadowRoot.getElementById("stream");
+    this._lzCtl && this._lzCtl.reset(); // Zoom beim Objektivwechsel zurücksetzen
+    const box = this._streamBox();
     if (box && live) { box.innerHTML = this._streamInner(live); this._mountStream(); }
     this.shadowRoot.querySelectorAll("[data-lens]").forEach((b) => b.classList.toggle("act", Number(b.dataset.lens) === idx));
   }
@@ -214,6 +323,7 @@ class KameraZentralePanel extends HTMLElement {
     const tele = this._lenses(cam).find((l) => l.index === 1);
     if (tele && this._liveEntity(cam).index !== 1) this._selectLens(cam, 1);
   }
+  _streamBox() { const w = this.shadowRoot.getElementById("stream"); return w && w.querySelector(".zoomin"); }
   _streamInner(live) { return `<img class="big" data-cam="${esc(live.entity_id)}" src="${esc(this._imgUrl(live.entity_id))}" alt="">`; }
   _imgUrl(eid) {
     const st = this._state(eid);
@@ -290,6 +400,7 @@ class KameraZentralePanel extends HTMLElement {
       const path = `/api/${DOMAIN}/clip/${encodeURIComponent(folder)}/${encodeURIComponent(filename)}${source === "verbund" ? "?source=verbund" : ""}`;
       const signed = await this._hass.callWS({ type: "auth/sign_path", path });
       this._clipSrc = signed.path;
+      this._pz = null; // Zoom pro Player-Öffnung zurücksetzen
       this._clipName = filename;
       this._clipSource = source;
       this._clipFolder = folder;
@@ -388,7 +499,19 @@ class KameraZentralePanel extends HTMLElement {
   _playerHtml() {
     return this._clipSrc ? `<div class="player-modal" id="player-modal">
       <button class="close-modal" data-close-modal>✕</button>
-      <video controls playsinline autoplay src="${esc(this._clipSrc)}"></video>
+      <div class="zoomwrap" id="player-zoom"><div class="zoomin"><video playsinline autoplay src="${esc(this._clipSrc)}"></video></div>
+        <span class="zpill"></span>
+      </div>
+      <div class="pbar">
+        <button type="button" data-zplay title="Play/Pause">⏯</button>
+        <input type="range" min="0" max="1000" value="0" data-zseek>
+        <span data-ztime>0:00 / 0:00</span>
+        <button type="button" data-zmute title="Stumm">🔊</button>
+        <button type="button" data-zspeed title="Geschwindigkeit">1×</button>
+        <button type="button" data-zfs title="Vollbild">⛶</button>
+        <button type="button" data-zreset title="Zoom zurücksetzen" hidden>1×</button>
+        <a data-zdl href="${esc(this._clipSrc)}" download="${esc(this._clipName)}" title="Download">⬇</a>
+      </div>
       <p class="clip-name">${esc(this._clipName)}</p>${this._clipNote ? `<p class="clip-name">${esc(this._clipNote)}</p>` : ""}
     </div>` : "";
   }
@@ -396,11 +519,13 @@ class KameraZentralePanel extends HTMLElement {
   // ---------- Rendering ----------
 
   _render() {
+    if (this._zoomBusy) { this._renderLater = true; return; } // nie mitten in einer Geste neu aufbauen
     this._ptzEnd(true); // DOM wird ersetzt: pointerup käme nie an
     const root = this.shadowRoot;
     root.innerHTML = `<style>${STYLE}</style><div class="wrap">${this._html()}</div>`;
     this._bind();
     this._thumbPass();
+    this._bindZoom();
     if (this._cam && this._tab === "live") this._mountStream();
     this._updateValues();
   }
@@ -469,7 +594,7 @@ class KameraZentralePanel extends HTMLElement {
       const lenses = this._lenses(cam);
       const seg = lenses.length > 1
         ? `<div class="seg lens-seg">${lenses.map((l) => `<button class="${l.index === live.index ? "act" : ""}" data-lens="${l.index}">${esc(l.label)}</button>`).join("")}</div>` : "";
-      const stream = `${seg}<div id="stream">${this._streamInner(live)}</div>`;
+      const stream = `${seg}<div id="stream" class="zoomwrap"><div class="zoomin">${this._streamInner(live)}</div><span class="zpill"></span><button class="zctl zreset" type="button" hidden>1×</button></div><p class="zhint">Digitaler Zoom (Pinch/Doppeltippen) – der PTZ-Zoom bleibt eigenständig.</p>`;
       return ptz ? `<div class="live-wrap"><div>${stream}</div>${ptz}</div>` : stream;
     }
     if (this._tab === "aufnahmen") return this._clipsHtml();
@@ -1068,8 +1193,52 @@ class KameraZentralePanel extends HTMLElement {
     const el = document.createElement("ha-camera-stream");
     el.hass = this._hass; el.stateObj = st; el.controls = true;
     el.className = "big";
-    const box = this.shadowRoot.getElementById("stream");
+    const box = this._streamBox();
     box.innerHTML = ""; box.appendChild(el);
+  }
+
+  /** Zoom/Pan für Player-Overlay und Live-Bild (Zustand bleibt über Neu-Rendern erhalten). */
+  _bindZoom() {
+    const root = this.shadowRoot;
+    const onBusy = (b) => { this._zoomBusy = b; if (!b && this._renderLater) { this._renderLater = false; this._render(); } };
+    const modal = root.getElementById("player-modal");
+    const pz = root.getElementById("player-zoom");
+    document.body.style.overscrollBehavior = modal ? "contain" : ""; // Seite hinter dem Overlay nicht scrollen/gummibandeln
+    if (modal && pz) {
+      const st = this._pz || (this._pz = { s: 1, x: 0, y: 0 });
+      const video = pz.querySelector("video"), bar = modal.querySelector(".pbar");
+      const q = (s) => bar.querySelector(s);
+      const play = q("[data-zplay]"), seek = q("[data-zseek]"), time = q("[data-ztime]"), reset = q("[data-zreset]");
+      let dragging = false;
+      const tick = () => {
+        if (!dragging && video.duration) seek.value = String(Math.round(video.currentTime / video.duration * 1000));
+        time.textContent = `${fmtClock(video.currentTime)} / ${fmtClock(video.duration)}`;
+      };
+      const toggle = () => { if (video.paused) video.play(); else video.pause(); };
+      const z = attachZoom(pz, pz.querySelector(".zoomin"), st, {
+        gestureTarget: modal, onBusy, onTap: toggle,
+        onChange: (on) => { reset.hidden = !on; },
+      });
+      reset.addEventListener("click", z.reset);
+      play.addEventListener("click", toggle);
+      seek.addEventListener("input", () => { dragging = true; if (video.duration) video.currentTime = seek.value / 1000 * video.duration; });
+      seek.addEventListener("change", () => { dragging = false; });
+      const mute = q("[data-zmute]"), speed = q("[data-zspeed]");
+      mute.addEventListener("click", () => { video.muted = !video.muted; mute.textContent = video.muted ? "🔇" : "🔊"; });
+      speed.addEventListener("click", () => { video.playbackRate = video.playbackRate === 1 ? 2 : 1; speed.textContent = `${video.playbackRate}×`; });
+      q("[data-zfs]").addEventListener("click", () => {
+        const f = pz.requestFullscreen || pz.webkitRequestFullscreen;
+        if (f) f.call(pz); else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+      });
+      video.addEventListener("timeupdate", tick);
+      video.addEventListener("loadedmetadata", tick);
+    }
+    const sw = root.getElementById("stream");
+    if (sw) {
+      const rb = sw.querySelector(".zreset");
+      this._lzCtl = attachZoom(sw, sw.querySelector(".zoomin"), this._lz || (this._lz = { s: 1, x: 0, y: 0 }), { scrollY: true, onBusy, onChange: (on) => { rb.hidden = !on; } });
+      rb.addEventListener("click", this._lzCtl.reset);
+    }
   }
 
   /** Werte aus hass.states in vorhandene Elemente schreiben (ohne Neuaufbau, Fokus bleibt). */
@@ -1124,7 +1293,7 @@ class KameraZentralePanel extends HTMLElement {
   _bind() {
     const root = this.shadowRoot;
     const $ = (sel, fn) => root.querySelectorAll(sel).forEach(fn);
-    $("[data-open]", (el) => el.addEventListener("click", () => { this._cam = el.dataset.open; this._tab = "live"; this._error = ""; this._render(); }));
+    $("[data-open]", (el) => el.addEventListener("click", () => { this._cam = el.dataset.open; this._lz = null; this._tab = "live"; this._error = ""; this._render(); }));
     $("[data-back]", (el) => el.addEventListener("click", () => { this._atStop(); this._cam = null; this._clips = null; this._clipSrc = ""; this._clipNote = ""; this._error = ""; this._render(); }));
     $("[data-unhide]", (el) => el.addEventListener("click", () => this._setHidden(el.dataset.unhide, false)));
     $("[data-show-ov]", (el) => el.addEventListener("change", () => this._setHidden(this._cam, !el.checked)));
@@ -1536,9 +1705,22 @@ const STYLE = `
     width: 100%;
     max-height: 80vh;
     max-width: 100%;
-    border-radius: 16px;
+    display: block;
     background: #000;
   }
+  .zoomwrap { position: relative; overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none; }
+  .player-modal .zoomwrap { width: 100%; max-height: 80vh; border-radius: 16px; background: #000; }
+  .zoomin { width: 100%; height: 100%; transform-origin: 0 0; will-change: transform; }
+  .zpill { position: absolute; top: 10px; right: 10px; z-index: 2; padding: 4px 12px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; font-size: .875em; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  .zpill.show { opacity: 1; }
+  .zreset { display: none; position: absolute; top: 10px; left: 10px; z-index: 2; min-height: 32px; padding: 0 14px; border: 0; border-radius: 16px; background: rgba(0,0,0,.6); color: #fff; font-size: .9375em; cursor: pointer; }
+  .zoomed .zreset { display: block; }
+  .zhint { margin: 6px 0 0; font-size: .75em; opacity: .6; }
+  #player-modal { touch-action: none; overscroll-behavior: contain; }
+  .pbar { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 10px; padding: 4px 10px; border-radius: 14px; background: rgba(255,255,255,.12); color: #fff; font-size: .8125em; box-sizing: border-box; }
+  .pbar[hidden], .pbar [hidden] { display: none; }
+  .pbar button, .pbar a { border: 0; background: transparent; color: #fff; font-size: 1.2em; min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; text-decoration: none; }
+  .pbar input { flex: 1; min-width: 0; touch-action: auto; }
   .spinner { width: 40px; height: 40px; border: 4px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 16px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .at-cancel { margin-top: 20px; min-height: 44px; padding: 0 24px; border: 0; border-radius: 22px; background: rgba(255,255,255,.2); color: #fff; font-size: 1em; cursor: pointer; }

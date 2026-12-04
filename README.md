@@ -6,6 +6,16 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.10.0 (Zoom & Verschieben überarbeitet)
+- Player und Live-Bild: eigene Zoom-/Pan-Ebene (nur Panel-JS). Pinch 1–6× um den Fingermittelpunkt, 1 Finger verschiebt bei Zoom > 1, Doppeltippen 1× ↔ 2,5× (mit 200-ms-Animation), Mausrad zoomt um den Cursor (Schritt 1,15). Kleine Pille oben rechts zeigt kurz die Zoomstufe. Seiten-Scroll/-Zoom ist bei offenem Player gesperrt.
+- Player: native Controls entfallen; eigene Leiste unter dem Bild mit Play/Pause, Zeitleiste, Zeit/Dauer, Stumm, 1×/2×, Vollbild, „1×“ (Zoom zurück, nur bei Zoom) und Download. Antippen des Videos bei 1× = Play/Pause.
+- Live-Reiter: digitaler Zoom unabhängig vom PTZ-Zoom; wird bei Objektiv-/Kamerawechsel zurückgesetzt.
+
+### v0.9.1 (Zoomen + Verschieben)
+- Player-Overlay und Live-Bild haben einen eigenen Zoom/Pan-Container (nur Panel-JS): Pinch-Zoom 1–5× um den Mittelpunkt (mit gleichzeitigem Verschieben), 1 Finger/Maus verschiebt bei Zoom > 1, Doppeltippen 1× ↔ 2,5×, Mausrad/Trackpad-Pinch zoomt um den Cursor. Inhalt kann nicht über die Ränder gezogen werden.
+- Bei Zoom > 1 werden die nativen Video-Controls durch eine eigene Leiste (Play/Pause, Zeitleiste, Zeit) ersetzt; Pille „1×“ oben links setzt zurück. iOS-Seitenzoom ist im Overlay gesperrt.
+- Live-Bild: Zoom bleibt beim Bild-Refresh und Objektivwechsel erhalten. Beim Live-Bild bleibt senkrechtes Seiten-Scrollen mit einem Finger bei 1× möglich.
+
 ### v0.9.0 (Vorschaubilder + „Alle Aufnahmen“)
 - Vorschaubilder: `parse_autoindex` erkennt `event_<ts>.jpg` neben den Clips (`thumb: true|false`). Verbund-Clips bekommen nach Aufnahmeende (duration + 5 s) per HA-ffmpeg ein `event_<ts>.jpg` (480 px, Bild bei 2 s). Aufräumen löscht die jpg mit. Der Clip-Endpunkt liefert jetzt auch `event_<ts>.jpg` (`image/jpeg`, `Cache-Control: max-age=86400`).
 - WebSocket `kamera_zentrale/clips/all {include_hidden?}`: Clips aller Kameras mit Kamerabild (ohne ausgeblendete, außer `include_hidden`), parallel abgefragt → `{clips:[{camera_id, camera_name, folder, filename, time, source, thumb}], errors:[{camera_id, message}]}`, neueste zuerst, max. 300. Fehler einer Kamera bricht nicht alles ab.

@@ -164,3 +164,27 @@ def test_visible_and_pickable_cameras():
             '{id:"c",hidden:true,hidden_reason:"no_camera",has_camera:false}]')
     assert _js(f"visibleCameras({cams}).map(c=>c.id)") == ["a"]
     assert _js(f"pickableCameras({cams}).map(c=>c.id)") == ["a", "b"]
+
+
+def test_clamp_pan():
+    assert _js("clampPan({s:1,x:-50,y:-50},100,100)") == {"s": 1, "x": 0, "y": 0}  # s=1 immer 0/0
+    assert _js("clampPan({s:2,x:10,y:10},100,80)") == {"s": 2, "x": 0, "y": 0}
+    assert _js("clampPan({s:2,x:-500,y:-500},100,80)") == {"s": 2, "x": -100, "y": -80}
+    assert _js("clampPan({s:2,x:-30,y:-20},100,80)") == {"s": 2, "x": -30, "y": -20}
+    assert _js("clampPan({s:99,x:0,y:0},100,80).s") == 6 and _js("clampPan({s:0.2,x:0,y:0},100,80).s") == 1
+
+
+def test_zoom_at_keeps_point_and_clamps_scale():
+    assert _js("zoomAt({s:1,x:0,y:0},2,40,30,100,80)") == {"s": 2, "x": -40, "y": -30}
+    # Fokuspunkt bleibt unter dem Finger (nicht an Rand geklemmt)
+    r = _js("zoomAt({s:2,x:-40,y:-30},1.5,70,40,200,160)")
+    assert (70 - r["x"]) / r["s"] == (70 + 40) / 2 and (40 - r["y"]) / r["s"] == (40 + 30) / 2
+    assert _js("zoomAt({s:1,x:0,y:0},99,0,0,100,80).s") == 6
+    assert _js("zoomAt({s:2,x:-50,y:-40},0.1,10,10,100,80)") == {"s": 1, "x": 0, "y": 0}  # Reset bei Auszoomen
+    assert _js("zoomAt({s:5,x:0,y:0},1.5,100,80,100,80)") == {"s": 6, "x": -20, "y": -16}  # Skala auf 6 geklemmt, Fokus hält
+
+
+def test_pinch_step():
+    r = _js("pinchStep([{x:0,y:0},{x:10,y:0}],[{x:-5,y:0},{x:25,y:0}])")
+    assert r == {"k": 3, "cx": 10, "cy": 0, "dx": 5, "dy": 0}
+    assert _js("pinchStep([{x:1,y:1},{x:1,y:1}],[{x:0,y:0},{x:5,y:5}]).k") == 1  # Abstand 0 -> kein Sprung
