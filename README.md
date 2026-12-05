@@ -6,6 +6,10 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.12.1 (Live-Ansicht robust)
+- Live-Reiter (auch Push-Link-Wartemodus): sofort Standbild, Stream startet unsichtbar im Hintergrund und übernimmt erst, wenn das Video wirklich Bilder liefert (Polling alle 500 ms, Shadow-DOM rekursiv). Pille „LIVE“ (rot).
+- Kein Bild nach 4 s → Standbild-Modus mit Aktualisierung jede Sekunde (vorladen, erst nach `onload` tauschen, kein Flackern), Pille „Standbild · 1/s“; der Stream wird weiter versucht und automatisch übernommen. Alle Timer stoppen beim Verlassen, Reiterwechsel und im Hintergrund. Zoom/Pan wirkt auf Standbild und Stream. Ersetzt den 10-s-Platzhalter.
+
 ### v0.12.0 (Push-Link: sofort Live-Bild, Clip folgt)
 - Push-Link `/kameras?camera=<id>&at=<YYYYMMDDHHMMSS>`: ist der Clip noch nicht da, öffnet die Kamera im Reiter **Live** (Objektiv-Umschalter, digitaler Zoom, PTZ wie gewohnt) mit schmaler Glas-Statusleiste „Aufnahme läuft · Bewegung 14:34 · Clip folgt“ (roter Punkt, ✕ beendet das Warten, Live bleibt). Polling wie bisher (5 s, Frist 6 min, pausiert im Hintergrund).
 - Clip gefunden → Leiste wird grün „Aufnahme fertig“ mit Knopf **Ansehen** (öffnet den Player), kein automatischer Wechsel; kurze Vibration. Frist ohne Clip → „Kein Clip zu dieser Bewegung“. Clip schon da → wie bisher direkt Player. `at` wird erst nach Ende des Wartens aus der URL entfernt.

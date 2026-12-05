@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.12.0 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.12.1 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -130,6 +130,21 @@ function pickableCameras(cams) { return (cams || []).filter((c) => c.has_camera 
 // ---------- Zoom/Pan (v0.10.0): reine Funktionen ----------
 const ZOOM_MIN = 1, ZOOM_MAX = 6, ZOOM_DOUBLE = 2.5, ZOOM_WHEEL = 1.15;
 /** Sichtbares Videorechteck {x,y,w,h} bei object-fit: contain in cw×ch; ohne Videogröße (vw/vh ≤ 0) 16:9. */
+/** Live-Modus: 'stream' sobald Bilder laufen, sonst 'snapshot' (erste 4 s), danach 'fallback' (Standbild 1/s). */
+const LIVE_WAIT_MS = 4000;
+function liveMode(elapsedMs, streamPlaying) {
+  if (streamPlaying) return "stream";
+  return elapsedMs < LIVE_WAIT_MS ? "snapshot" : "fallback";
+}
+/** Erstes <video> unterhalb von n, Shadow-DOM rekursiv (ha-camera-stream -> ha-hls-player/ha-web-rtc-player). */
+function findVideo(n) {
+  if (!n) return null;
+  if (n.localName === "video") return n;
+  const r = n.shadowRoot;
+  for (const c of [...(r ? r.children : []), ...(n.children || [])]) { const v = findVideo(c); if (v) return v; }
+  return null;
+}
+
 function contentRect(cw, ch, vw, vh) {
   if (!(vw > 0) || !(vh > 0)) { vw = 16; vh = 9; }
   if (!(cw > 0) || !(ch > 0)) return { x: 0, y: 0, w: Math.max(0, cw || 0), h: Math.max(0, ch || 0) };
@@ -203,7 +218,7 @@ function attachZoom(wrap, inner, st, opts = {}) {
   const rel = (e) => { const r = wrap.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   // Sichtbares Videorechteck (object-fit: contain) aus Medien-Größe; ha-camera-stream: Video im Shadow-DOM, sonst 16:9
   const rect = () => {
-    const m = inner.querySelector("video,img") || (inner.querySelector("ha-camera-stream") || {}).shadowRoot?.querySelector("video,img");
+    const v = findVideo(inner), m = v && v.videoWidth ? v : inner.querySelector("img") || v;
     return contentRect(wrap.clientWidth, wrap.clientHeight, m && (m.videoWidth || m.naturalWidth), m && (m.videoHeight || m.naturalHeight));
   };
   const apply = (anim) => {
@@ -306,8 +321,11 @@ class KameraZentralePanel extends HTMLElement {
     this._thumbs = new Map(); // "ordner|datei|quelle" -> {url, t}
     this._all = null; // "Alle Aufnahmen": {clips, errors} | {error}
     this._onVis = () => {
-      if (document.hidden) { this._ptzEnd(true); clearTimeout(this._atTimer); }
-      else if (this._at && this._at.state === "wait") this._atPoll();
+      if (document.hidden) { this._ptzEnd(true); clearTimeout(this._atTimer); this._liveStop(); }
+      else {
+        if (this._at && this._at.state === "wait") this._atPoll();
+        if (this._cam && this._tab === "live") this._mountStream();
+      }
     };
   }
 
@@ -328,6 +346,7 @@ class KameraZentralePanel extends HTMLElement {
     document.removeEventListener("visibilitychange", this._onVis);
     this._ptzEnd(true);
     clearTimeout(this._atTimer);
+    this._liveStop();
   }
 
   async _load() {
@@ -339,13 +358,13 @@ class KameraZentralePanel extends HTMLElement {
       if (want && this._cameras.some((c) => c.id === want)) {
         this._cam = want;
         if (pp.at) {
-          this._tab = "live"; this._ph = true;
+          this._tab = "live";
           this._at = { at: pp.at, deadline: Date.now() + AT_TIMEOUT_MS, state: "wait", first: true };
           await this._loadClips();
           this._atEval();
           return;
         }
-        if (pp.live) { this._tab = "live"; this._ph = true; this._render(); return; }
+        if (pp.live) { this._tab = "live"; this._render(); return; }
         if (this._params.get("clip")) {
           this._tab = "aufnahmen";
           await this._loadClips();
@@ -387,7 +406,7 @@ class KameraZentralePanel extends HTMLElement {
     if (tele && this._liveEntity(cam).index !== 1) this._selectLens(cam, 1);
   }
   _streamBox() { const w = this.shadowRoot.getElementById("stream"); return w && w.querySelector(".zoomin"); }
-  _streamInner(live) { return `<img class="big" data-cam="${esc(live.entity_id)}" src="${esc(this._imgUrl(live.entity_id))}" alt="">`; }
+  _streamInner(live) { return `<img class="big" data-live="${esc(live.entity_id)}" src="${esc(this._imgUrl(live.entity_id))}" alt="">`; }
   _imgUrl(eid) {
     const st = this._state(eid);
     const token = st && st.attributes.access_token;
@@ -834,6 +853,7 @@ class KameraZentralePanel extends HTMLElement {
   _render() {
     if (this._zoomBusy) { this._renderLater = true; return; } // nie mitten in einer Geste neu aufbauen
     this._ptzEnd(true); // DOM wird ersetzt: pointerup käme nie an
+    this._liveStop();
     const root = this.shadowRoot;
     let main = root.querySelector(".wrap");
     if (!main) { root.innerHTML = `<style>${STYLE}</style><div class="wrap"></div><div id="player-host"></div>`; main = root.querySelector(".wrap"); }
@@ -910,7 +930,7 @@ class KameraZentralePanel extends HTMLElement {
       const lenses = this._lenses(cam);
       const seg = lenses.length > 1
         ? `<div class="seg lens-seg">${lenses.map((l) => `<button class="${l.index === live.index ? "act" : ""}" data-lens="${l.index}">${esc(l.label)}</button>`).join("")}</div>` : "";
-      const stream = `${seg}<div class="atbox">${this._atBarHtml()}<div id="stream" class="zoomwrap"><div class="zoomin">${this._streamInner(live)}</div><span class="zpill"></span><button class="zctl zreset" type="button" hidden>1×</button></div></div><p class="zhint">Digitaler Zoom (Pinch/Doppeltippen) – der PTZ-Zoom bleibt eigenständig.</p>`;
+      const stream = `${seg}<div class="atbox">${this._atBarHtml()}<div id="stream" class="zoomwrap"><div class="zoomin">${this._streamInner(live)}</div><span class="zpill"></span><span class="livepill" hidden></span><button class="zctl zreset" type="button" hidden>1×</button></div></div><p class="zhint">Digitaler Zoom (Pinch/Doppeltippen) – der PTZ-Zoom bleibt eigenständig.</p>`;
       return ptz ? `<div class="live-wrap"><div>${stream}</div>${ptz}</div>` : stream;
     }
     if (this._tab === "aufnahmen") return this._clipsHtml();
@@ -1491,26 +1511,54 @@ class KameraZentralePanel extends HTMLElement {
     return `<div class="ctrl"><label>${label}</label><div class="in">${input}</div></div>`;
   }
 
+  _liveStop() { clearInterval(this._liveTimer); this._liveTimer = null; }
+
+  /** Live: sofort Standbild, Stream unsichtbar im Hintergrund; Umschalten sobald er Bilder liefert,
+   *  nach 4 s ohne Bild Standbild 1/s (Stream wird weiter versucht). */
   _mountStream() {
+    this._liveStop();
     const cam = this._camera();
     const live = cam && this._liveEntity(cam);
-    const st = live && this._state(live.entity_id);
-    if (!st || !customElements.get("ha-camera-stream")) return; // Fallback: Standbild-Refresh
-    const el = document.createElement("ha-camera-stream");
-    el.hass = this._hass; el.stateObj = st; el.controls = true;
-    el.className = "big";
     const box = this._streamBox();
-    if (this._ph) { // Push-Link: Standbild bleibt als Platzhalter, bis der Stream läuft
-      const img = box.querySelector("img.big");
-      let done = false;
-      const show = () => { if (done) return; done = true; this._ph = false; el.style.opacity = "1"; if (img) img.remove(); el.style.position = ""; };
-      el.style.cssText = "position:absolute;inset:0;opacity:0";
-      el.addEventListener("load", show, { once: true });
-      setTimeout(show, 10000);
+    if (!live || !box) return;
+    box.querySelectorAll("ha-camera-stream").forEach((e) => e.remove());
+    if (!box.querySelector("img.big")) box.insertAdjacentHTML("afterbegin", this._streamInner(live));
+    const img = box.querySelector("img.big");
+    const pill = this.shadowRoot.querySelector("#stream .livepill");
+    const st = this._state(live.entity_id);
+    let el = null;
+    if (st && customElements.get("ha-camera-stream")) {
+      el = document.createElement("ha-camera-stream");
+      el.hass = this._hass; el.stateObj = st; el.controls = true;
+      el.className = "big";
+      el.style.cssText = "position:absolute;inset:0;opacity:0;pointer-events:none";
       box.appendChild(el);
-      return;
     }
-    box.innerHTML = ""; box.appendChild(el);
+    const t0 = el ? Date.now() : -Infinity; // ohne Stream-Element sofort Standbild-Modus
+    let last = 0, loading = false, shown = "";
+    const setPill = (cls, txt) => { if (pill && shown !== cls) { shown = cls; pill.hidden = !cls; pill.className = "livepill " + cls; pill.textContent = txt; } };
+    const tick = () => {
+      if (document.hidden) return;
+      const v = el && findVideo(el);
+      const mode = liveMode(Date.now() - t0, !!v && v.readyState >= 2 && v.videoWidth > 0);
+      if (mode === "stream") {
+        this._liveStop();
+        el.style.cssText = ""; if (img) img.remove();
+        setPill("on", "LIVE");
+      } else if (mode === "fallback") {
+        setPill("snap", "Standbild · 1/s");
+        const url = this._imgUrl(live.entity_id);
+        if (url && img && !loading && Date.now() - last >= 1000) {
+          loading = true; last = Date.now();
+          const n = new Image();
+          n.onload = () => { loading = false; if (img.isConnected) img.src = n.src; };
+          n.onerror = () => { loading = false; };
+          n.src = url;
+        }
+      }
+    };
+    this._liveTimer = setInterval(tick, 500);
+    tick();
   }
 
   /** Zoom/Pan für das Live-Bild (Zustand bleibt über Neu-Rendern erhalten). */
@@ -1993,6 +2041,10 @@ const STYLE = `
   .zoomin { width: 100%; height: 100%; transform-origin: 0 0; will-change: transform; }
   .zpill { position: absolute; top: 10px; right: 10px; z-index: 2; padding: 4px 12px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; font-size: .875em; opacity: 0; transition: opacity .3s; pointer-events: none; }
   .zpill.show { opacity: 1; }
+  .livepill { position: absolute; top: 10px; left: 10px; z-index: 2; padding: 4px 12px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; font-size: .875em; pointer-events: none; }
+  .livepill[hidden] { display: none; }
+  .livepill.on { background: #e5342b; font-weight: 600; letter-spacing: .04em; }
+  .zoomwrap.zoomed .livepill { top: 52px; }
   .zreset { display: none; position: absolute; top: 10px; left: 10px; z-index: 2; min-height: 32px; padding: 0 14px; border: 0; border-radius: 16px; background: rgba(0,0,0,.6); color: #fff; font-size: .9375em; cursor: pointer; }
   .zoomed .zreset { display: block; }
   .zhint { margin: 6px 0 0; font-size: .75em; opacity: .6; }

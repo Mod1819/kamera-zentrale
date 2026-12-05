@@ -263,3 +263,24 @@ def test_parse_push_params():
     assert _js('parsePushParams("?camera=x&live=1&at=20260101143400")')["live"] is False
     assert _js('parsePushParams("?camera=x&at=20261301143400")')["at"] == ""
     assert _js('parsePushParams("")') == {"camera": None, "at": "", "live": False}
+
+
+def _live_mode(elapsed, playing):
+    import json
+    prog = (
+        "const vm=require('vm'),fs=require('fs');const c=vm.createContext({HTMLElement:class{},"
+        "customElements:{define(){}},location:{search:''},URLSearchParams});"
+        f"vm.runInContext(fs.readFileSync({json.dumps(str(JS))},'utf8'),c);"
+        f"console.log(vm.runInContext('liveMode({elapsed},{json.dumps(playing)})',c));"
+    )
+    r = subprocess.run(["node", "-e", prog], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_live_mode():
+    assert _live_mode(0, False) == "snapshot"
+    assert _live_mode(3999, False) == "snapshot"
+    assert _live_mode(4000, False) == "fallback"
+    assert _live_mode(9000, True) == "stream"
+    assert _live_mode(0, True) == "stream"
