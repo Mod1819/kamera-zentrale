@@ -6,6 +6,13 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.12.0 (Push-Link: sofort Live-Bild, Clip folgt)
+- Push-Link `/kameras?camera=<id>&at=<YYYYMMDDHHMMSS>`: ist der Clip noch nicht da, öffnet die Kamera im Reiter **Live** (Objektiv-Umschalter, digitaler Zoom, PTZ wie gewohnt) mit schmaler Glas-Statusleiste „Aufnahme läuft · Bewegung 14:34 · Clip folgt“ (roter Punkt, ✕ beendet das Warten, Live bleibt). Polling wie bisher (5 s, Frist 6 min, pausiert im Hintergrund).
+- Clip gefunden → Leiste wird grün „Aufnahme fertig“ mit Knopf **Ansehen** (öffnet den Player), kein automatischer Wechsel; kurze Vibration. Frist ohne Clip → „Kein Clip zu dieser Bewegung“. Clip schon da → wie bisher direkt Player. `at` wird erst nach Ende des Wartens aus der URL entfernt.
+- Neuer Parameter **`live=1`** (mit `camera`, ohne `at`): öffnet direkt den Live-Reiter ohne Leiste.
+- Beim Öffnen per Push-Link bleibt das Standbild als Platzhalter sichtbar, bis der Stream läuft (kein schwarzer Kasten).
+- Beispiel-Aktion (Live direkt): `url: "/kameras?camera=<device_id>&live=1"`
+
 ### v0.11.1
 - Player: Ladering liegt exakt um den Play-Knopf (vorher versetzt), Symbol wird beim Laden blass, Ring auch bei ausgeblendeter Steuerung sichtbar
 

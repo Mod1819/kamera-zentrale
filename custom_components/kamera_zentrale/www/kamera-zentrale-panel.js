@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.11.1 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.12.0 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -78,6 +78,20 @@ function pickClip(clips, at) {
 }
 
 const AT_TIMEOUT_MS = 6 * 60000, AT_POLL_MS = 5000;
+
+/** Push-Link-Ansicht (reine Funktion): "play" Clip schon da (direkt Player), "ready" Clip erst während des Wartens eingetroffen (`waiting`),
+ *  "live_wait" Live zeigen + weiter warten, "none" Frist abgelaufen / kein passender Clip. */
+function pushViewState(clips, at, now, deadline, waiting = false) {
+  const r = pickClip(clips, at);
+  if (r.state === "play") return waiting ? "ready" : "play";
+  return r.state === "wait" && now < deadline ? "live_wait" : "none";
+}
+/** URL-Parameter des Push-Links: {camera, at (gültig oder ""), live (live=1 ohne at)}. */
+function parsePushParams(search) {
+  const p = new URLSearchParams(search);
+  const at = parseAt(p.get("at")) > 0 ? p.get("at") : "";
+  return { camera: p.get("camera"), at, live: p.get("live") === "1" && !at };
+}
 
 const LINK_TRIGGER_DOMAINS = ["light", "switch", "binary_sensor", "event", "input_boolean"];
 const LINK_TARGET_DOMAINS = ["light", "switch", "siren"];
@@ -320,16 +334,18 @@ class KameraZentralePanel extends HTMLElement {
     try {
       const res = await this._hass.callWS({ type: `${DOMAIN}/cameras/list` });
       this._cameras = res.cameras;
-      const want = this._params.get("camera");
+      const pp = parsePushParams(location.search);
+      const want = pp.camera;
       if (want && this._cameras.some((c) => c.id === want)) {
         this._cam = want;
-        if (parseAt(this._params.get("at")) > 0) {
-          this._tab = "aufnahmen";
-          this._at = { at: this._params.get("at"), deadline: Date.now() + AT_TIMEOUT_MS, state: "wait" };
+        if (pp.at) {
+          this._tab = "live"; this._ph = true;
+          this._at = { at: pp.at, deadline: Date.now() + AT_TIMEOUT_MS, state: "wait", first: true };
           await this._loadClips();
           this._atEval();
           return;
         }
+        if (pp.live) { this._tab = "live"; this._ph = true; this._render(); return; }
         if (this._params.get("clip")) {
           this._tab = "aufnahmen";
           await this._loadClips();
@@ -397,22 +413,28 @@ class KameraZentralePanel extends HTMLElement {
     this._render();
   }
 
-  /** Push-Link auswerten: abspielen / weiter warten / Fallback / Zeitüberschreitung. */
+  /** Push-Link auswerten: Live + warten / Player / „fertig“-Leiste / kein Clip. */
   _atEval() {
     const a = this._at;
     if (!a) return;
     clearTimeout(this._atTimer);
-    const r = this._clips && this._clips.clips ? pickClip(this._clips.clips, a.at) : { state: "wait" };
-    if (r.state === "wait" && !(this._clips && this._clips.error) && Date.now() < a.deadline) {
+    const c = this._clips;
+    const v = c && c.error ? "none" : c && c.clips ? pushViewState(c.clips, a.at, Date.now(), a.deadline, !a.first) : "live_wait";
+    if (v === "live_wait") {
+      this._at = { ...a, first: false };
       this._render();
       if (!document.hidden) this._atTimer = setTimeout(() => this._atPoll(), AT_POLL_MS);
       return;
     }
-    this._atDone();
-    if (r.clip && r.state === "play") {
+    this._atUrl();
+    if (v === "play") {
       this._at = null;
       this._clipNote = "";
-      this._play(r.clip.filename);
+      this._play(pickClip(c.clips, a.at).clip.filename);
+    } else if (v === "ready") {
+      this._at = { ...a, state: "ready", clip: pickClip(c.clips, a.at).clip };
+      try { navigator.vibrate?.(15); } catch (e) { /* egal */ }
+      this._render();
     } else {
       this._at = { ...a, state: "none" };
       this._render();
@@ -428,10 +450,9 @@ class KameraZentralePanel extends HTMLElement {
     if (this._at === a) this._atEval();
   }
 
-  /** Warten beenden; at/clip aus URL entfernen, damit Neuladen nicht erneut wartet. */
-  _atDone() {
+  /** Warten beendet: Timer stoppen, at/clip aus URL entfernen, damit Neuladen nicht erneut wartet. */
+  _atUrl() {
     clearTimeout(this._atTimer);
-    if (this._at) this._at = { ...this._at, state: "none" };
     this._params.delete("at"); this._params.delete("clip");
     try {
       const u = new URL(location.href);
@@ -440,7 +461,18 @@ class KameraZentralePanel extends HTMLElement {
     } catch (e) { /* egal */ }
   }
 
-  _atStop() { this._atDone(); this._at = null; }
+  _atStop() { this._atUrl(); this._at = null; }
+
+  /** Schmale Glas-Statusleiste über dem Live-Bild (Push-Link). */
+  _atBarHtml() {
+    const a = this._at;
+    if (!a || this._tab !== "live") return "";
+    const t = new Date(parseAt(a.at)).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const x = `<button class="at-x" data-at-cancel aria-label="Schließen">✕</button>`;
+    if (a.state === "wait") return `<div class="at-bar" id="at-wait"><span class="rec"></span><span class="at-txt">Aufnahme läuft · Bewegung ${esc(t)} · Clip folgt</span>${x}</div>`;
+    if (a.state === "ready") return `<div class="at-bar ok"><span class="at-txt">Aufnahme fertig</span><button class="at-view" data-at-view>Ansehen</button>${x}</div>`;
+    return `<div class="at-bar"><span class="at-txt">Kein Clip zu dieser Bewegung</span>${x}</div>`;
+  }
 
   async _play(filename, source = "ftp", folder = this._clips && this._clips.folder) {
     try {
@@ -878,7 +910,7 @@ class KameraZentralePanel extends HTMLElement {
       const lenses = this._lenses(cam);
       const seg = lenses.length > 1
         ? `<div class="seg lens-seg">${lenses.map((l) => `<button class="${l.index === live.index ? "act" : ""}" data-lens="${l.index}">${esc(l.label)}</button>`).join("")}</div>` : "";
-      const stream = `${seg}<div id="stream" class="zoomwrap"><div class="zoomin">${this._streamInner(live)}</div><span class="zpill"></span><button class="zctl zreset" type="button" hidden>1×</button></div><p class="zhint">Digitaler Zoom (Pinch/Doppeltippen) – der PTZ-Zoom bleibt eigenständig.</p>`;
+      const stream = `${seg}<div class="atbox">${this._atBarHtml()}<div id="stream" class="zoomwrap"><div class="zoomin">${this._streamInner(live)}</div><span class="zpill"></span><button class="zctl zreset" type="button" hidden>1×</button></div></div><p class="zhint">Digitaler Zoom (Pinch/Doppeltippen) – der PTZ-Zoom bleibt eigenständig.</p>`;
       return ptz ? `<div class="live-wrap"><div>${stream}</div>${ptz}</div>` : stream;
     }
     if (this._tab === "aufnahmen") return this._clipsHtml();
@@ -1404,15 +1436,6 @@ class KameraZentralePanel extends HTMLElement {
     if (!c) return `<p class="muted">Lade Aufnahmen …</p>`;
     if (c.error) return `<p class="err">${esc(c.error)}</p>`;
 
-    const a = this._at;
-    const atOverlay = !a ? "" : a.state === "wait" ? `<div class="player-modal" id="at-wait">
-      <button class="close-modal" data-at-cancel>✕</button>
-      <div class="spinner"></div>
-      <p class="clip-name">Clip wird verarbeitet …</p>
-      <p class="clip-name">Bewegung um ${esc(new Date(parseAt(a.at)).toLocaleTimeString("de-DE"))} Uhr – dauert meist 1–3 Minuten</p>
-      <button class="at-cancel" data-at-cancel>Abbrechen</button>
-    </div>` : `<p class="err">Zur Bewegung um ${esc(new Date(parseAt(a.at)).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }))} Uhr gibt es kein Video. Die Kamera speichert nur die Typen, die unter Erkennung → FTP eingeschaltet sind.</p>`;
-
     const oldest = this._sortOldest();
     const grouped = groupByDay(c.clips, oldest);
     const days = Object.keys(grouped);
@@ -1423,7 +1446,7 @@ class KameraZentralePanel extends HTMLElement {
         return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${clips}</ul></div>`;
       }).join("")
       : `<p class="muted">Keine Aufnahmen.</p>`;
-    return `${atOverlay}${sortBar}<div class="clips-container">${list}</div>`;
+    return `${sortBar}<div class="clips-container">${list}</div>`;
   }
 
   /** Ein Steuerelement je Entität nach Domain; Werte setzt _updateValues(). */
@@ -1477,6 +1500,16 @@ class KameraZentralePanel extends HTMLElement {
     el.hass = this._hass; el.stateObj = st; el.controls = true;
     el.className = "big";
     const box = this._streamBox();
+    if (this._ph) { // Push-Link: Standbild bleibt als Platzhalter, bis der Stream läuft
+      const img = box.querySelector("img.big");
+      let done = false;
+      const show = () => { if (done) return; done = true; this._ph = false; el.style.opacity = "1"; if (img) img.remove(); el.style.position = ""; };
+      el.style.cssText = "position:absolute;inset:0;opacity:0";
+      el.addEventListener("load", show, { once: true });
+      setTimeout(show, 10000);
+      box.appendChild(el);
+      return;
+    }
     box.innerHTML = ""; box.appendChild(el);
   }
 
@@ -1575,6 +1608,11 @@ class KameraZentralePanel extends HTMLElement {
     $("img[data-thumb]", (el) => el.addEventListener("error", () => { el.style.display = "none"; }));
     $("[data-sort]", (el) => el.addEventListener("click", () => { try { localStorage.setItem("kz_sort", el.dataset.sort); } catch (e) { /* egal */ } this._render(); }));
     $("[data-at-cancel]", (el) => el.addEventListener("click", () => { this._atStop(); this._render(); }));
+    $("[data-at-view]", (el) => el.addEventListener("click", () => {
+      const c = this._at && this._at.clip;
+      this._atStop();
+      if (c) this._play(c.filename, c.source || "ftp"); else this._render();
+    }));
     $("[data-act]", (el) => {
       const eid = el.dataset.e;
       const dom = eid.split(".")[0];
@@ -2005,15 +2043,22 @@ const STYLE = `
   .pm-actions .pm-txt { font-size: .9375em; font-weight: 600; font-variant-numeric: tabular-nums; }
   .pm-actions .on { color: #ff9f0a; }
   .pm-actions [hidden] { display: none; }
-  .spinner { width: 40px; height: 40px; border: 4px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 16px; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .at-cancel { margin-top: 20px; min-height: 44px; padding: 0 24px; border: 0; border-radius: 22px; background: rgba(255,255,255,.2); color: #fff; font-size: 1em; cursor: pointer; }
   .clip-name {
     color: rgba(255, 255, 255, 0.8);
     font-size: 0.8125em;
     margin-top: 12px;
   }
 
+  .atbox { position: relative; }
+  .at-bar { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 5; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 6px 0 14px; border-radius: 20px; color: #fff; font-size: .9em;
+    background: rgba(30,30,34,.55); backdrop-filter: blur(16px) saturate(1.6); -webkit-backdrop-filter: blur(16px) saturate(1.6); border: 1px solid rgba(255,255,255,.15); }
+  .at-bar.ok { background: rgba(48,209,88,.55); }
+  .at-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .at-x, .at-view { min-height: 32px; border: 0; border-radius: 16px; background: rgba(255,255,255,.2); color: #fff; font-size: 1em; cursor: pointer; padding: 0 12px; }
+  .at-x { min-width: 32px; padding: 0; }
+  .rec { width: 10px; height: 10px; border-radius: 50%; background: #ff453a; animation: recpulse 1.2s ease-in-out infinite; flex: none; }
+  @keyframes recpulse { 50% { opacity: .25; } }
   .toast {
     position: fixed;
     bottom: max(16px, env(safe-area-inset-bottom));

@@ -243,3 +243,23 @@ def test_neighbor_clip():
     assert _js(f'neighborClip({lst},{{filename:"b.mp4",source:"verbund",folder:"f"}},1)') is None
     assert _js(f'neighborClip({lst},{{filename:"x.mp4",source:"ftp",folder:"f"}},1)') is None
     assert _js(f'neighborClip({lst},{{filename:"a.mp4",source:"ftp",folder:"g"}},1)') is None
+
+
+def test_push_view_state():
+    at = "20260101143400"
+    far = "new Date(2026,0,1,14,34,0).getTime()"
+    clip = '[{filename:"a.mp4",time:"2026-01-01T14:34:10",source:"ftp"}]'
+    dl = f"({far}+360000)"
+    assert _js(f'pushViewState([],"{at}",{far},{dl})') == "live_wait"
+    assert _js(f'pushViewState([],"{at}",{far}+400000,{dl})') == "none"
+    assert _js(f'pushViewState({clip},"{at}",{far},{dl})') == "play"
+    assert _js(f'pushViewState({clip},"{at}",{far},{dl},true)') == "ready"
+    late = '[{filename:"b.mp4",time:"2026-01-01T14:40:00",source:"ftp"}]'
+    assert _js(f'pushViewState({late},"{at}",{far},{dl},true)') == "none"  # Clip gehört nicht zur Bewegung
+
+
+def test_parse_push_params():
+    assert _js('parsePushParams("?camera=x&live=1")') == {"camera": "x", "at": "", "live": True}
+    assert _js('parsePushParams("?camera=x&live=1&at=20260101143400")')["live"] is False
+    assert _js('parsePushParams("?camera=x&at=20261301143400")')["at"] == ""
+    assert _js('parsePushParams("")') == {"camera": None, "at": "", "live": False}
