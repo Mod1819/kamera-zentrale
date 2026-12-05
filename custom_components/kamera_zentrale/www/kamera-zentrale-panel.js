@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.11.0 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.11.1 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -152,7 +152,7 @@ function pinchStep(prev, curr) {
   return { k: d0 > 0 ? dist(curr) / d0 : 1, cx: m1.x, cy: m1.y, dx: m1.x - m0.x, dy: m1.y - m0.y };
 }
 const fmtClock = (t) => { t = Math.max(0, Math.floor(t || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
-// ---------- Player (v0.11.0): reine Funktionen ----------
+// ---------- Player (v0.11.1): reine Funktionen ----------
 const SWIPE_CLOSE = 120, SWIPE_NAV = 80, PLAYER_RATES = [1, 1.5, 2];
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* egal */ } };
@@ -547,7 +547,7 @@ class KameraZentralePanel extends HTMLElement {
     return `<li class="${act ? "act" : ""}" data-clip="${esc(x.filename)}" data-src="${src}" data-folder="${esc(folder)}">${this._thumbHtml(x, folder)}<span class="clip-info"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span><span class="clip-tags">${pill}${badge}</span>${withCam ? "" : `<span class="file">${esc(x.filename)}</span>`}</span></li>`;
   }
 
-  // ---------- Player (v0.11.0): persistentes Overlay in #player-host ----------
+  // ---------- Player (v0.11.1): persistentes Overlay in #player-host ----------
 
   /** Geordnete Clip-Liste, wie sie gerade angezeigt wird (Kamera-Reiter oder „Alle Aufnahmen“, gefiltert), mit folder + camera_name. */
   _navList() {
@@ -591,10 +591,9 @@ class KameraZentralePanel extends HTMLElement {
         <div class="zoomwrap" id="player-zoom"><div class="zoomin"><video playsinline autoplay></video></div><span class="zpill"></span></div>
         <div class="pm-ctl show">
           <button type="button" class="pm-skip" data-pback aria-label="10 Sekunden zurück">${I.back}</button>
-          <button type="button" class="pm-play" data-pplay aria-label="Wiedergabe/Pause">${I.play}</button>
+          <button type="button" class="pm-play" data-pplay aria-label="Wiedergabe/Pause"><span class="pm-ico">${I.play}</span><span class="pm-spin" data-pspin></span></button>
           <button type="button" class="pm-skip" data-pfwd aria-label="10 Sekunden vor">${I.fwd}</button>
         </div>
-        <div class="pm-spin" data-pspin></div>
         <div class="pm-err" data-perr hidden>Video konnte nicht geladen werden.</div>
         <span class="pm-hint l" data-phl>${I.chev(true)}</span><span class="pm-hint r" data-phr>${I.chev(false)}</span>
       </div>
@@ -752,7 +751,7 @@ class KameraZentralePanel extends HTMLElement {
     rateBtn.addEventListener("click", () => { rate = PLAYER_RATES[(PLAYER_RATES.indexOf(rate) + 1) % PLAYER_RATES.length]; lsSet("kz_rate", String(rate)); applyRate(); });
     q("[data-pfs]").addEventListener("click", fs);
 
-    const icon = () => { playBtn.innerHTML = video.paused ? I.play : I.pause; };
+    const icon = () => { playBtn.querySelector(".pm-ico").innerHTML = video.paused ? I.play : I.pause; };
     video.addEventListener("play", () => { icon(); showCtl(); });
     video.addEventListener("pause", () => { icon(); if (!drag) { ctl.classList.add("show"); clearTimeout(hideT); } });
     video.addEventListener("timeupdate", paint);
@@ -1977,7 +1976,13 @@ const STYLE = `
   .pm-ctl .pm-play { width: 72px; height: 72px; padding: 18px; box-sizing: border-box; }
   .pm-ctl .pm-skip { width: 52px; height: 52px; padding: 11px; box-sizing: border-box; }
   .pm-ctl button:active { transform: scale(.92); }
-  .pm-spin { position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border: 4px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; pointer-events: none; }
+  /* Ladering liegt im Play-Knopf -> immer exakt konzentrisch */
+  .pm-ctl .pm-play { position: relative; }
+  .pm-ico { display: block; width: 100%; height: 100%; transition: opacity .2s; }
+  .pm-spin { position: absolute; inset: -5px; border: 3px solid rgba(255,255,255,.2); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; pointer-events: none; box-sizing: border-box; }
+  .pm-play:has(.pm-spin:not([hidden])) .pm-ico { opacity: .35; }
+  .pm-ctl:has(.pm-spin:not([hidden])) { opacity: 1; }
+  .pm-ctl button { border: 0; margin: 0; color: #fff; -webkit-appearance: none; appearance: none; }
   .pm-spin[hidden], .pm-err[hidden] { display: none; }
   .pm-err { position: absolute; left: 16px; right: 16px; top: 50%; transform: translateY(-50%); text-align: center; padding: 14px; border-radius: 12px; background: rgba(0,0,0,.7); pointer-events: none; }
   .pm-hint { position: absolute; top: 50%; width: 40px; height: 40px; margin-top: -20px; display: flex; align-items: center; justify-content: center; opacity: 0; pointer-events: none; }

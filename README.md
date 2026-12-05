@@ -6,6 +6,9 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.11.1
+- Player: Ladering liegt exakt um den Play-Knopf (vorher versetzt), Symbol wird beim Laden blass, Ring auch bei ausgeblendeter Steuerung sichtbar
+
 ### v0.11.0 (Player neu – wie iOS-Fotos/YouTube)
 - Vollbild-Overlay (nur Panel-JS): Kopfzeile „Kamera · Heute 14:34“ mit 44-px-Schließen-Knopf, Video volle Breite mittig, großer runder Play/Pause-Knopf (72 px) mit „10 s zurück/vor“ darüber (blendet bei Wiedergabe nach 2,5 s aus, Tippen ins Bild blendet ein/aus). Nur SVG-Icons, keine Emojis, Dateiname nur noch im Download.
 - Eigene Zeitleiste (44-px-Touch-Zone, Spur 4 → 8 px beim Ziehen, 20-px-Knopf, Zeit-Blase über dem Finger, gepufferter Bereich heller, Zeiten „0:04“ / „-1:07“). Beim Ziehen wird das Video per `requestAnimationFrame` gedrosselt nachgeführt (`fastSeek` falls vorhanden, sonst höchstens alle 80 ms); beim Loslassen exakt gesetzt und die Wiedergabe fortgesetzt. Tippen auf die Spur springt dorthin.
