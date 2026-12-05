@@ -184,7 +184,62 @@ def test_zoom_at_keeps_point_and_clamps_scale():
     assert _js("zoomAt({s:5,x:0,y:0},1.5,100,80,100,80)") == {"s": 6, "x": -20, "y": -16}  # Skala auf 6 geklemmt, Fokus hält
 
 
+def test_content_rect():
+    assert _js("contentRect(200,100,100,100)") == {"x": 50, "y": 0, "w": 100, "h": 100}  # Pillarbox
+    assert _js("contentRect(100,200,160,90)") == {"x": 0, "y": 71.875, "w": 100, "h": 56.25}  # Letterbox
+    assert _js("contentRect(160,90,0,0)") == {"x": 0, "y": 0, "w": 160, "h": 90}  # 16:9-Fallback
+
+
+def test_clamp_pan_content_rect():
+    r = "{x:50,y:0,w:100,h:100}"  # Video 100x100 mittig in 200x100
+    # s=2: Video 200 breit = Container -> x exakt fix (-100), y: 200 > 100 -> [-100,0]
+    assert _js(f"clampPan({{s:2,x:0,y:-50}},200,100,{r})") == {"s": 2, "x": -100, "y": -50}
+    assert _js(f"clampPan({{s:2,x:-500,y:-500}},200,100,{r})") == {"s": 2, "x": -100, "y": -100}
+    # s=1.5: Video 150 < 200 -> zentriert; x = (200-150)/2 - 1.5*50 = -50
+    assert _js(f"clampPan({{s:1.5,x:-999,y:0}},200,100,{r})")["x"] == -50
+    # s=3: Video 300 > 200 -> Ränder: x in [200-3*150, -150] = [-250,-150]
+    assert _js(f"clampPan({{s:3,x:0,y:0}},200,100,{r})")["x"] == -150
+    assert _js(f"clampPan({{s:3,x:-999,y:0}},200,100,{r})")["x"] == -250
+    assert _js(f"clampPan({{s:1,x:-9,y:-9}},200,100,{r})") == {"s": 1, "x": 0, "y": 0}
+    # Fokus im schwarzen Rand (px=5) wird auf Videokante (50) gezogen
+    z = _js(f"zoomAt({{s:1,x:0,y:0}},3,5,50,200,100,{r})")
+    assert z == {"s": 3, "x": -150, "y": -100}
+
+
 def test_pinch_step():
     r = _js("pinchStep([{x:0,y:0},{x:10,y:0}],[{x:-5,y:0},{x:25,y:0}])")
     assert r == {"k": 3, "cx": 10, "cy": 0, "dx": 5, "dy": 0}
     assert _js("pinchStep([{x:1,y:1},{x:1,y:1}],[{x:0,y:0},{x:5,y:5}]).k") == 1  # Abstand 0 -> kein Sprung
+
+
+def test_player_time_formats():
+    assert _js("fmtClock(4)") == "0:04"
+    assert _js("fmtRemaining(4,71)") == "-1:07"
+    assert _js("fmtRemaining(80,71)") == "-0:00" and _js("fmtRemaining(0,undefined)") == "-0:00"
+    assert _js("fmtRate(1.5)") == "1,5×" and _js("fmtRate(2)") == "2×"
+
+
+def test_seek_time_bounds():
+    assert _js("seekTime(150,100,200,60)") == 15
+    assert _js("seekTime(50,100,200,60)") == 0 and _js("seekTime(999,100,200,60)") == 60
+    assert _js("seekTime(150,100,0,60)") == 0 and _js("seekTime(150,100,200,NaN)") == 0
+
+
+def test_swipe_action_thresholds():
+    assert _js("swipeAction(0,120,false)") == "close" and _js("swipeAction(0,119,false)") is None
+    assert _js("swipeAction(-80,0,false)") == "next" and _js("swipeAction(80,0,false)") == "prev"
+    assert _js("swipeAction(-79,0,false)") is None
+    assert _js("swipeAction(-100,120,false)") == "close"  # vertikal dominiert nicht -> dy 120 > ax 100
+    assert _js("swipeAction(-130,125,false)") == "next"   # horizontal dominiert
+    assert _js("swipeAction(0,-200,false)") is None       # nach oben: nichts
+    assert _js("swipeAction(-200,0,true)") is None and _js("swipeAction(0,300,true)") is None  # bei Zoom nie
+
+
+def test_neighbor_clip():
+    lst = '[{filename:"a.mp4",folder:"f"},{filename:"b.mp4",folder:"f",source:"ftp"},{filename:"b.mp4",folder:"f",source:"verbund"}]'
+    assert _js(f'neighborClip({lst},{{filename:"a.mp4",source:"ftp",folder:"f"}},1).filename') == "b.mp4"
+    assert _js(f'neighborClip({lst},{{filename:"b.mp4",source:"ftp",folder:"f"}},1).source') == "verbund"  # Quelle unterscheidet
+    assert _js(f'neighborClip({lst},{{filename:"a.mp4",source:"ftp",folder:"f"}},-1)') is None
+    assert _js(f'neighborClip({lst},{{filename:"b.mp4",source:"verbund",folder:"f"}},1)') is None
+    assert _js(f'neighborClip({lst},{{filename:"x.mp4",source:"ftp",folder:"f"}},1)') is None
+    assert _js(f'neighborClip({lst},{{filename:"a.mp4",source:"ftp",folder:"g"}},1)') is None

@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.10.0 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.11.0 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -115,17 +115,34 @@ function pickableCameras(cams) { return (cams || []).filter((c) => c.has_camera 
 
 // ---------- Zoom/Pan (v0.10.0): reine Funktionen ----------
 const ZOOM_MIN = 1, ZOOM_MAX = 6, ZOOM_DOUBLE = 2.5, ZOOM_WHEEL = 1.15;
-/** Zustand {s,x,y} begrenzen: Skala 1–6; Inhalt (w×h, transform-origin 0 0) darf die Ränder nicht verlassen; bei s==1 immer x=y=0. */
-function clampPan(state, w, h) {
+/** Sichtbares Videorechteck {x,y,w,h} bei object-fit: contain in cw×ch; ohne Videogröße (vw/vh ≤ 0) 16:9. */
+function contentRect(cw, ch, vw, vh) {
+  if (!(vw > 0) || !(vh > 0)) { vw = 16; vh = 9; }
+  if (!(cw > 0) || !(ch > 0)) return { x: 0, y: 0, w: Math.max(0, cw || 0), h: Math.max(0, ch || 0) };
+  const k = Math.min(cw / vw, ch / vh), w = vw * k, h = vh * k;
+  return { x: (cw - w) / 2, y: (ch - h) / 2, w, h };
+}
+/** Eine Achse: Rechteck [o, o+l] wird zu [x+s·o, x+s·(o+l)]; größer als Container c -> keine Lücke am Rand, sonst zentriert. */
+function clampAxis(x, s, o, l, c) {
+  if (s * l <= c) return (c - s * l) / 2 - s * o;
+  return Math.min(-s * o, Math.max(c - s * (o + l), x));
+}
+/** Zustand {s,x,y} begrenzen: Skala 1–6; das Videorechteck `rect` (Default: ganzer Container w×h; transform-origin 0 0) darf nicht in die Ränder geschoben werden, ist es gezoomt kleiner als der Container, wird zentriert; bei s==1 immer x=y=0. */
+function clampPan(state, w, h, rect) {
   const s = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, state.s));
   if (s <= 1) return { s: 1, x: 0, y: 0 };
-  return { s, x: Math.min(0, Math.max(w - w * s, state.x)), y: Math.min(0, Math.max(h - h * s, state.y)) };
+  const r = rect || { x: 0, y: 0, w, h };
+  return { s, x: clampAxis(state.x, s, r.x, r.w, w), y: clampAxis(state.y, s, r.y, r.h, h) };
 }
-/** Skala um `factor` ändern, sodass der Punkt (px,py) (Container-Koordinaten) unter dem Finger bleibt; Ergebnis geklemmt. */
-function zoomAt(state, factor, px, py, w, h) {
+/** Skala um `factor` ändern, sodass der Punkt (px,py) (Container-Koordinaten) unter dem Finger bleibt; Punkt im schwarzen Rand wird erst auf das aktuell sichtbare Videorechteck gezogen; Ergebnis geklemmt. */
+function zoomAt(state, factor, px, py, w, h, rect) {
   const s = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, state.s * factor));
   const k = s / state.s;
-  return clampPan({ s, x: px - (px - state.x) * k, y: py - (py - state.y) * k }, w, h);
+  if (rect) {
+    const c = (p, o, l, x, st) => Math.min(x + st * (o + l), Math.max(x + st * o, p));
+    px = c(px, rect.x, rect.w, state.x, state.s); py = c(py, rect.y, rect.h, state.y, state.s);
+  }
+  return clampPan({ s, x: px - (px - state.x) * k, y: py - (py - state.y) * k }, w, h, rect);
 }
 /** Zwei-Finger-Schritt: prev/curr = [{x,y},{x,y}] -> {k: Abstandsfaktor, cx,cy: neuer Mittelpunkt, dx,dy: Mittelpunkt-Verschiebung}. */
 function pinchStep(prev, curr) {
@@ -135,6 +152,31 @@ function pinchStep(prev, curr) {
   return { k: d0 > 0 ? dist(curr) / d0 : 1, cx: m1.x, cy: m1.y, dx: m1.x - m0.x, dy: m1.y - m0.y };
 }
 const fmtClock = (t) => { t = Math.max(0, Math.floor(t || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+// ---------- Player (v0.11.0): reine Funktionen ----------
+const SWIPE_CLOSE = 120, SWIPE_NAV = 80, PLAYER_RATES = [1, 1.5, 2];
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* egal */ } };
+/** Restzeit "-1:07". */
+const fmtRemaining = (cur, dur) => `-${fmtClock(Math.max(0, (dur || 0) - (cur || 0)))}`;
+/** Zeit aus Pointer-x auf der Spur (left/width = Spur im Viewport), geklemmt auf 0..dur. */
+function seekTime(x, left, width, dur) {
+  if (!(width > 0) || !(dur > 0)) return 0;
+  return Math.min(1, Math.max(0, (x - left) / width)) * dur;
+}
+/** Wischgeste -> "close" (nach unten, >=120 px) | "next" (links, >=80 px) | "prev" (rechts) | null; nie bei Zoom. */
+function swipeAction(dx, dy, zoomed) {
+  if (zoomed) return null;
+  const ax = Math.abs(dx), ay = Math.abs(dy);
+  if (dy >= SWIPE_CLOSE && ay > ax) return "close";
+  if (ax >= SWIPE_NAV && ax > ay) return dx < 0 ? "next" : "prev";
+  return null;
+}
+/** Nachbar-Clip in der Liste (step +1/-1); cur = {filename, source, folder}; null am Rand/unbekannt. */
+function neighborClip(list, cur, step) {
+  const i = (list || []).findIndex((x) => x.filename === cur.filename && (x.source || "ftp") === (cur.source || "ftp") && x.folder === cur.folder);
+  return i < 0 ? null : list[i + step] || null;
+}
+const fmtRate = (r) => `${String(r).replace(".", ",")}×`;
 const fmtZoom = (s) => `${(Math.round(s * 10) / 10).toString().replace(".", ",")}×`;
 
 /** Zoom/Pan auf `wrap` (Container, overflow:hidden) für `inner` (transformiert). `st` = {s,x,y} (wird in-place geführt, überlebt Neu-Rendern).
@@ -145,8 +187,13 @@ function attachZoom(wrap, inner, st, opts = {}) {
   let prev = null, tap = null, lastTap = null, tapTimer = null, zoomed = null, pillTimer = null, animTimer = null, lastS = st.s;
   const pill = wrap.querySelector(".zpill");
   const rel = (e) => { const r = wrap.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  // Sichtbares Videorechteck (object-fit: contain) aus Medien-Größe; ha-camera-stream: Video im Shadow-DOM, sonst 16:9
+  const rect = () => {
+    const m = inner.querySelector("video,img") || (inner.querySelector("ha-camera-stream") || {}).shadowRoot?.querySelector("video,img");
+    return contentRect(wrap.clientWidth, wrap.clientHeight, m && (m.videoWidth || m.naturalWidth), m && (m.videoHeight || m.naturalHeight));
+  };
   const apply = (anim) => {
-    Object.assign(st, clampPan(st, wrap.clientWidth, wrap.clientHeight));
+    Object.assign(st, clampPan(st, wrap.clientWidth, wrap.clientHeight, rect()));
     if (anim) { inner.style.transition = "transform .2s"; clearTimeout(animTimer); animTimer = setTimeout(() => { inner.style.transition = ""; }, 220); }
     else if (!animTimer) inner.style.transition = "";
     inner.style.transform = st.s > 1 ? `translate(${st.x}px,${st.y}px) scale(${st.s})` : "";
@@ -161,7 +208,7 @@ function attachZoom(wrap, inner, st, opts = {}) {
     if (z !== zoomed) { zoomed = z; if (opts.onChange) opts.onChange(z); }
   };
   const set = (n, anim) => { Object.assign(st, n); apply(anim); };
-  const zoomBy = (f, px, py, anim) => set(zoomAt(st, f, px, py, wrap.clientWidth, wrap.clientHeight), anim);
+  const zoomBy = (f, px, py, anim) => set(zoomAt(st, f, px, py, wrap.clientWidth, wrap.clientHeight, rect()), anim);
   const busy = (b) => { if (opts.onBusy) opts.onBusy(b); };
   const ctl = (e) => e.target.closest && e.target.closest(".zctl");
   wrap.addEventListener("pointerdown", (e) => {
@@ -181,7 +228,7 @@ function attachZoom(wrap, inner, st, opts = {}) {
       const cur = [...pts.values()].slice(0, 2);
       const p = pinchStep(prev, cur);
       // Fokus = vorheriger Mittelpunkt, danach Mittelpunkt-Verschiebung: Inhalt bleibt unter den Fingern
-      const z = zoomAt(st, p.k, (prev[0].x + prev[1].x) / 2, (prev[0].y + prev[1].y) / 2, wrap.clientWidth, wrap.clientHeight);
+      const z = zoomAt(st, p.k, (prev[0].x + prev[1].x) / 2, (prev[0].y + prev[1].y) / 2, wrap.clientWidth, wrap.clientHeight, rect());
       set({ s: z.s, x: z.x + p.dx, y: z.y + p.dy });
       prev = cur; e.preventDefault();
     } else if (st.s > 1) {
@@ -400,7 +447,6 @@ class KameraZentralePanel extends HTMLElement {
       const path = `/api/${DOMAIN}/clip/${encodeURIComponent(folder)}/${encodeURIComponent(filename)}${source === "verbund" ? "?source=verbund" : ""}`;
       const signed = await this._hass.callWS({ type: "auth/sign_path", path });
       this._clipSrc = signed.path;
-      this._pz = null; // Zoom pro Player-Öffnung zurücksetzen
       this._clipName = filename;
       this._clipSource = source;
       this._clipFolder = folder;
@@ -460,6 +506,11 @@ class KameraZentralePanel extends HTMLElement {
     this._render();
   }
 
+  _allShown() {
+    const sel = this._allSel(), onlyV = this._allVerbund();
+    return ((this._all && this._all.clips) || []).filter((x) => (!sel.length || sel.includes(x.camera_id)) && (!onlyV || x.source === "verbund"));
+  }
+
   _allHtml() {
     const head = `<div class="head"><button class="back-btn" data-all-back>‹ Kameras</button><div class="head-title"><h1>Aufnahmen</h1></div></div>`;
     const a = this._all;
@@ -474,7 +525,7 @@ class KameraZentralePanel extends HTMLElement {
       chip("data-all-verbund", "Nur Verbund", onlyV)}</div>`;
     const oldest = this._sortOldest();
     const sortBar = `<div class="seg sort-seg"><button class="${oldest ? "" : "act"}" data-sort="new">Neueste zuerst</button><button class="${oldest ? "act" : ""}" data-sort="old">Älteste zuerst</button></div>`;
-    const shown = a.clips.filter((x) => (!sel.length || sel.includes(x.camera_id)) && (!onlyV || x.source === "verbund"));
+    const shown = this._allShown();
     const errs = (a.errors || []).map((e) => {
       const c = (this._cameras || []).find((k) => k.id === e.camera_id);
       return `<p class="err">${esc(c ? c.name : e.camera_id)}: ${esc(e.message)}</p>`;
@@ -484,7 +535,7 @@ class KameraZentralePanel extends HTMLElement {
       const rows = grouped[day].map((x) => this._clipRow(x, x.folder, true)).join("");
       return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${rows}</ul></div>`;
     }).join("") : `<p class="muted">Keine Aufnahmen.</p>`;
-    return `${head}${this._playerHtml()}${chips}${sortBar}${errs}<div class="clips-container">${list}</div>`;
+    return `${head}${chips}${sortBar}${errs}<div class="clips-container">${list}</div>`;
   }
 
   /** Eine Clip-Zeile (Vorschaubild, Uhrzeit, optional Kamera-Pille, Verbund-Badge). */
@@ -496,24 +547,255 @@ class KameraZentralePanel extends HTMLElement {
     return `<li class="${act ? "act" : ""}" data-clip="${esc(x.filename)}" data-src="${src}" data-folder="${esc(folder)}">${this._thumbHtml(x, folder)}<span class="clip-info"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span><span class="clip-tags">${pill}${badge}</span>${withCam ? "" : `<span class="file">${esc(x.filename)}</span>`}</span></li>`;
   }
 
-  _playerHtml() {
-    return this._clipSrc ? `<div class="player-modal" id="player-modal">
-      <button class="close-modal" data-close-modal>✕</button>
-      <div class="zoomwrap" id="player-zoom"><div class="zoomin"><video playsinline autoplay src="${esc(this._clipSrc)}"></video></div>
-        <span class="zpill"></span>
+  // ---------- Player (v0.11.0): persistentes Overlay in #player-host ----------
+
+  /** Geordnete Clip-Liste, wie sie gerade angezeigt wird (Kamera-Reiter oder „Alle Aufnahmen“, gefiltert), mit folder + camera_name. */
+  _navList() {
+    const oldest = this._sortOldest();
+    let clips = [];
+    if (this._cam && this._clips && this._clips.clips) {
+      const cam = this._camera();
+      clips = this._clips.clips.map((x) => ({ ...x, folder: this._clips.folder, camera_name: x.camera_name || (cam && cam.name) || "" }));
+    } else if (this._page === "all") clips = this._allShown();
+    return Object.values(groupByDay(clips, oldest)).flat();
+  }
+
+  /** Overlay aufbauen/entfernen/aktualisieren passend zu this._clipSrc (nach jedem _render). */
+  _syncPlayer() {
+    if (!this._clipSrc) {
+      if (this._pl) { this._pl.destroy(); this._pl = null; }
+      return;
+    }
+    if (!this._pl) this._pl = this._buildPlayer(this.shadowRoot.getElementById("player-host"));
+    this._pl.load();
+  }
+
+  _buildPlayer(host) {
+    const svg = (d, extra = "") => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}${extra}</svg>`;
+    const I = {
+      play: `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>`,
+      pause: `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>`,
+      back: `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12" y="16.5" font-size="7" font-weight="700" text-anchor="middle">10</text></svg>`,
+      fwd: `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor" aria-hidden="true"><path transform="translate(24,0) scale(-1,1)" d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12" y="16.5" font-size="7" font-weight="700" text-anchor="middle">10</text></svg>`,
+      close: svg(`<path d="M6 6l12 12M18 6L6 18"/>`),
+      vol: svg(`<path d="M3 9v6h4l5 5V4L7 9H3z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>`),
+      mute: svg(`<path d="M3 9v6h4l5 5V4L7 9H3z"/><path d="M16 9l5 6M21 9l-5 6"/>`),
+      dl: svg(`<path d="M12 3v12m0 0l-4-4m4 4l4-4M5 20h14"/>`),
+      fs: svg(`<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>`),
+      zoom: svg(`<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5M8 11h6"/>`),
+      chev: (l) => svg(l ? `<path d="M15 5l-7 7 7 7"/>` : `<path d="M9 5l7 7-7 7"/>`),
+    };
+    host.innerHTML = `<div class="pm" id="player-modal">
+      <div class="pm-head"><div class="pm-title"><b data-ptitle></b><span data-psub></span></div><button type="button" class="pm-x" data-pclose aria-label="Schließen">${I.close}</button></div>
+      <div class="pm-stage">
+        <div class="zoomwrap" id="player-zoom"><div class="zoomin"><video playsinline autoplay></video></div><span class="zpill"></span></div>
+        <div class="pm-ctl show">
+          <button type="button" class="pm-skip" data-pback aria-label="10 Sekunden zurück">${I.back}</button>
+          <button type="button" class="pm-play" data-pplay aria-label="Wiedergabe/Pause">${I.play}</button>
+          <button type="button" class="pm-skip" data-pfwd aria-label="10 Sekunden vor">${I.fwd}</button>
+        </div>
+        <div class="pm-spin" data-pspin></div>
+        <div class="pm-err" data-perr hidden>Video konnte nicht geladen werden.</div>
+        <span class="pm-hint l" data-phl>${I.chev(true)}</span><span class="pm-hint r" data-phr>${I.chev(false)}</span>
       </div>
-      <div class="pbar">
-        <button type="button" data-zplay title="Play/Pause">⏯</button>
-        <input type="range" min="0" max="1000" value="0" data-zseek>
-        <span data-ztime>0:00 / 0:00</span>
-        <button type="button" data-zmute title="Stumm">🔊</button>
-        <button type="button" data-zspeed title="Geschwindigkeit">1×</button>
-        <button type="button" data-zfs title="Vollbild">⛶</button>
-        <button type="button" data-zreset title="Zoom zurücksetzen" hidden>1×</button>
-        <a data-zdl href="${esc(this._clipSrc)}" download="${esc(this._clipName)}" title="Download">⬇</a>
+      <div class="pm-bottom">
+        <div class="pm-seek" data-pseek><div class="pm-track"><div class="pm-buf"></div><div class="pm-fill"></div></div><div class="pm-knob"></div><div class="pm-bubble">0:00</div></div>
+        <div class="pm-times"><span data-pcur>0:00</span><span data-prem>-0:00</span></div>
+        <div class="pm-actions">
+          <button type="button" data-pmute aria-label="Stumm"></button>
+          <button type="button" class="pm-txt" data-prate aria-label="Geschwindigkeit">1×</button>
+          <button type="button" data-pzreset aria-label="Zoom 1×" hidden>${I.zoom}</button>
+          <a data-pdl download aria-label="Download">${I.dl}</a>
+          <button type="button" data-pfs aria-label="Vollbild">${I.fs}</button>
+        </div>
       </div>
-      <p class="clip-name">${esc(this._clipName)}</p>${this._clipNote ? `<p class="clip-name">${esc(this._clipNote)}</p>` : ""}
-    </div>` : "";
+    </div>`;
+    const modal = host.querySelector("#player-modal"), pz = host.querySelector("#player-zoom"), stage = host.querySelector(".pm-stage");
+    const video = pz.querySelector("video");
+    const q = (s) => modal.querySelector(s);
+    const ctl = q(".pm-ctl"), playBtn = q("[data-pplay]"), seekEl = q("[data-pseek]"), bubble = q(".pm-bubble");
+    const fill = q(".pm-fill"), buf = q(".pm-buf"), knob = q(".pm-knob");
+    const spin = q("[data-pspin]"), err = q("[data-perr]"), muteBtn = q("[data-pmute]"), rateBtn = q("[data-prate]"), zreset = q("[data-pzreset]");
+    document.body.style.overscrollBehavior = "contain"; // Seite hinter dem Overlay nicht scrollen/gummibandeln
+
+    // Stumm/Tempo merken (überlebt Neuaufbau und App-Neustart)
+    video.muted = lsGet("kz_muted") === "1";
+    let rate = Number(lsGet("kz_rate")); if (!PLAYER_RATES.includes(rate)) rate = 1;
+    const applyRate = () => { video.defaultPlaybackRate = rate; video.playbackRate = rate; rateBtn.textContent = fmtRate(rate); };
+    const showMute = () => { muteBtn.innerHTML = video.muted ? I.mute : I.vol; muteBtn.classList.toggle("on", video.muted); };
+    applyRate(); showMute();
+
+    // Overlay-Steuerung: blendet bei Wiedergabe nach 2,5 s aus
+    let hideT = 0, drag = false;
+    const showCtl = () => {
+      ctl.classList.add("show"); clearTimeout(hideT);
+      if (!video.paused && !drag) hideT = setTimeout(() => ctl.classList.remove("show"), 2500);
+    };
+    const toggleCtl = () => { if (ctl.classList.contains("show")) { clearTimeout(hideT); ctl.classList.remove("show"); } else showCtl(); };
+    const toggle = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); showCtl(); };
+    const jump = (d) => { video.currentTime = Math.min(video.duration || 0, Math.max(0, video.currentTime + d)); showCtl(); };
+
+    // Zeitleiste
+    let dragT = 0;
+    const paint = () => {
+      const dur = video.duration || 0, cur = drag ? dragT : video.currentTime || 0;
+      const pct = dur ? Math.min(100, (cur / dur) * 100) : 0;
+      fill.style.width = `${pct}%`; knob.style.left = `${pct}%`; bubble.style.left = `${pct}%`;
+      let end = 0;
+      for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= cur + 0.5) end = Math.max(end, video.buffered.end(i));
+      buf.style.width = `${dur ? Math.min(100, (end / dur) * 100) : 0}%`;
+      q("[data-pcur]").textContent = fmtClock(cur); q("[data-prem]").textContent = fmtRemaining(cur, dur);
+      bubble.textContent = fmtClock(cur);
+    };
+    let pend = null, lastSeek = 0, raf = 0, wasPlaying = false;
+    const pump = () => {
+      raf = 0;
+      if (pend == null) return;
+      if (video.fastSeek) { video.fastSeek(pend); pend = null; }
+      else if (performance.now() - lastSeek >= 80) { video.currentTime = pend; lastSeek = performance.now(); pend = null; }
+      if (pend != null) raf = requestAnimationFrame(pump);
+    };
+    const dragTo = (e) => {
+      const r = seekEl.getBoundingClientRect();
+      dragT = seekTime(e.clientX, r.left, r.width, video.duration);
+      pend = dragT; if (!raf) raf = requestAnimationFrame(pump);
+      paint();
+    };
+    seekEl.addEventListener("pointerdown", (e) => {
+      if (!video.duration) return;
+      try { seekEl.setPointerCapture(e.pointerId); } catch (x) { /* egal */ }
+      wasPlaying = !video.paused; video.pause();
+      drag = true; seekEl.classList.add("drag"); showCtl(); dragTo(e); e.preventDefault();
+    });
+    seekEl.addEventListener("pointermove", (e) => { if (drag) dragTo(e); });
+    const seekEnd = (e) => {
+      if (!drag) return;
+      drag = false; seekEl.classList.remove("drag"); pend = null;
+      if (e.type === "pointerup") video.currentTime = dragT; // exakt setzen
+      if (wasPlaying) video.play().catch(() => {});
+      paint(); showCtl();
+    };
+    seekEl.addEventListener("pointerup", seekEnd);
+    seekEl.addEventListener("pointercancel", seekEnd);
+
+    // Zoom (v0.10) + Tippen blendet Steuerung ein/aus
+    this._pz = this._pz || { s: 1, x: 0, y: 0 };
+    const st = this._pz;
+    const z = attachZoom(pz, pz.querySelector(".zoomin"), st, { gestureTarget: modal, onTap: toggleCtl, onChange: (on) => { zreset.hidden = !on; } });
+    zreset.addEventListener("click", z.reset);
+
+    // Wischen bei 1×: nach unten = schließen, links/rechts = anderer Clip
+    const close = () => { this._clipSrc = ""; this._clipName = ""; this._clipNote = ""; this._render(); };
+    const cur = () => ({ filename: this._clipName, source: this._clipSource || "ftp", folder: this._clipFolder });
+    const settle = (ms = 0.18) => { stage.style.transition = `transform ${ms}s, opacity ${ms}s`; stage.style.transform = ""; stage.style.opacity = ""; modal.style.background = ""; };
+    const go = async (step) => {
+      const n = neighborClip(this._navList(), cur(), step);
+      if (!n) { settle(); return; }
+      const out = step > 0 ? -1 : 1;
+      stage.style.transition = "transform .16s, opacity .16s";
+      stage.style.transform = `translateX(${out * 100}%)`; stage.style.opacity = "0";
+      await new Promise((r) => setTimeout(r, 160));
+      await this._play(n.filename, n.source, n.folder);
+      stage.style.transition = "none"; stage.style.transform = `translateX(${-out * 40}%)`;
+      requestAnimationFrame(() => requestAnimationFrame(() => settle()));
+    };
+    let sw = null;
+    pz.addEventListener("pointerdown", (e) => {
+      if (st.s > 1 || sw) { sw = null; settle(0); return; }
+      sw = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: null, dx: 0, dy: 0 };
+    });
+    pz.addEventListener("pointermove", (e) => {
+      if (!sw || e.pointerId !== sw.id) return;
+      if (st.s > 1) { sw = null; settle(0); return; }
+      sw.dx = e.clientX - sw.x; sw.dy = e.clientY - sw.y;
+      if (!sw.axis && Math.hypot(sw.dx, sw.dy) > 10) sw.axis = Math.abs(sw.dx) > Math.abs(sw.dy) ? "x" : "y";
+      stage.style.transition = "none";
+      if (sw.axis === "x") { stage.style.transform = `translateX(${sw.dx}px)`; stage.style.opacity = String(1 - Math.min(0.6, Math.abs(sw.dx) / 400)); }
+      else if (sw.axis === "y" && sw.dy > 0) {
+        stage.style.transform = `translateY(${sw.dy}px) scale(${1 - Math.min(0.25, sw.dy / 1200)})`;
+        modal.style.background = `rgba(0,0,0,${0.96 * (1 - Math.min(1, sw.dy / 400))})`;
+      }
+    });
+    const swEnd = (e) => {
+      if (!sw || e.pointerId !== sw.id) return;
+      const { dx, dy } = sw; sw = null;
+      const act = e.type === "pointerup" ? swipeAction(dx, dy, st.s > 1) : null;
+      if (act === "close") {
+        stage.style.transition = "transform .18s, opacity .18s"; stage.style.transform = `translateY(${innerHeight}px)`; stage.style.opacity = "0";
+        setTimeout(close, 170);
+      } else if (act) go(act === "next" ? 1 : -1);
+      else settle();
+    };
+    pz.addEventListener("pointerup", swEnd);
+    pz.addEventListener("pointercancel", swEnd);
+
+    // Tasten (Desktop)
+    const onKey = (e) => {
+      if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      if (e.key === " ") { e.preventDefault(); toggle(); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); jump(-10); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); jump(10); }
+      else if (e.key === "Escape") close();
+      else if (e.key === "f" || e.key === "F") fs();
+    };
+    document.addEventListener("keydown", onKey);
+
+    const fs = () => {
+      const f = modal.requestFullscreen || modal.webkitRequestFullscreen;
+      if (f) f.call(modal); else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+    };
+    q("[data-pclose]").addEventListener("click", close);
+    playBtn.addEventListener("click", toggle);
+    q("[data-pback]").addEventListener("click", () => jump(-10));
+    q("[data-pfwd]").addEventListener("click", () => jump(10));
+    muteBtn.addEventListener("click", () => { video.muted = !video.muted; lsSet("kz_muted", video.muted ? "1" : "0"); showMute(); });
+    rateBtn.addEventListener("click", () => { rate = PLAYER_RATES[(PLAYER_RATES.indexOf(rate) + 1) % PLAYER_RATES.length]; lsSet("kz_rate", String(rate)); applyRate(); });
+    q("[data-pfs]").addEventListener("click", fs);
+
+    const icon = () => { playBtn.innerHTML = video.paused ? I.play : I.pause; };
+    video.addEventListener("play", () => { icon(); showCtl(); });
+    video.addEventListener("pause", () => { icon(); if (!drag) { ctl.classList.add("show"); clearTimeout(hideT); } });
+    video.addEventListener("timeupdate", paint);
+    video.addEventListener("progress", paint);
+    video.addEventListener("durationchange", paint);
+    video.addEventListener("loadedmetadata", () => { applyRate(); paint(); });
+    video.addEventListener("loadstart", () => { spin.hidden = false; });
+    video.addEventListener("waiting", () => { spin.hidden = false; });
+    video.addEventListener("canplay", () => { spin.hidden = true; });
+    video.addEventListener("playing", () => { spin.hidden = true; });
+    video.addEventListener("error", () => { spin.hidden = true; err.hidden = false; ctl.classList.add("show"); });
+    icon();
+
+    let loaded = "";
+    return {
+      /** Quelle/Kopfzeile an den aktuellen Zustand anpassen (Video-Element bleibt, nur bei neuem Clip neu laden). */
+      load: () => {
+        const cam = this._camera(), meta = this._navList().find((x) => x.filename === this._clipName && (x.source || "ftp") === (this._clipSource || "ftp") && x.folder === this._clipFolder);
+        const name = (meta && meta.camera_name) || (cam && cam.name) || "";
+        const when = meta ? `${fmtDate(meta.time)} ${new Date(meta.time).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}` : "";
+        q("[data-ptitle]").textContent = [name, when].filter(Boolean).join(" · ");
+        q("[data-psub]").textContent = this._clipNote || "";
+        const dl = q("[data-pdl]"); dl.href = this._clipSrc; dl.setAttribute("download", this._clipName || "clip.mp4");
+        const prev = neighborClip(this._navList(), cur(), -1), next = neighborClip(this._navList(), cur(), 1);
+        if (loaded !== this._clipSrc) {
+          loaded = this._clipSrc;
+          Object.assign(st, { s: 1, x: 0, y: 0 }); z.apply();
+          err.hidden = true; spin.hidden = false; drag = false;
+          video.src = this._clipSrc; applyRate(); video.play().catch(() => {});
+          paint(); showCtl();
+          for (const [sel, on] of [["[data-phl]", prev], ["[data-phr]", next]]) {
+            const h = q(sel); h.classList.remove("flash"); if (on) { void h.offsetWidth; h.classList.add("flash"); }
+          }
+        }
+      },
+      destroy: () => {
+        document.removeEventListener("keydown", onKey);
+        clearTimeout(hideT); cancelAnimationFrame(raf);
+        video.pause(); video.removeAttribute("src"); video.load();
+        document.body.style.overscrollBehavior = "";
+        host.innerHTML = "";
+      },
+    };
   }
 
   // ---------- Rendering ----------
@@ -522,10 +804,13 @@ class KameraZentralePanel extends HTMLElement {
     if (this._zoomBusy) { this._renderLater = true; return; } // nie mitten in einer Geste neu aufbauen
     this._ptzEnd(true); // DOM wird ersetzt: pointerup käme nie an
     const root = this.shadowRoot;
-    root.innerHTML = `<style>${STYLE}</style><div class="wrap">${this._html()}</div>`;
+    let main = root.querySelector(".wrap");
+    if (!main) { root.innerHTML = `<style>${STYLE}</style><div class="wrap"></div><div id="player-host"></div>`; main = root.querySelector(".wrap"); }
+    main.innerHTML = this._html(); // #player-host bleibt unberührt: Video-Element läuft ungestört weiter
     this._bind();
     this._thumbPass();
     this._bindZoom();
+    this._syncPlayer();
     if (this._cam && this._tab === "live") this._mountStream();
     this._updateValues();
   }
@@ -1128,7 +1413,6 @@ class KameraZentralePanel extends HTMLElement {
       <p class="clip-name">Bewegung um ${esc(new Date(parseAt(a.at)).toLocaleTimeString("de-DE"))} Uhr – dauert meist 1–3 Minuten</p>
       <button class="at-cancel" data-at-cancel>Abbrechen</button>
     </div>` : `<p class="err">Zur Bewegung um ${esc(new Date(parseAt(a.at)).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }))} Uhr gibt es kein Video. Die Kamera speichert nur die Typen, die unter Erkennung → FTP eingeschaltet sind.</p>`;
-    const player = this._playerHtml();
 
     const oldest = this._sortOldest();
     const grouped = groupByDay(c.clips, oldest);
@@ -1140,7 +1424,7 @@ class KameraZentralePanel extends HTMLElement {
         return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${clips}</ul></div>`;
       }).join("")
       : `<p class="muted">Keine Aufnahmen.</p>`;
-    return `${atOverlay}${player}${sortBar}<div class="clips-container">${list}</div>`;
+    return `${atOverlay}${sortBar}<div class="clips-container">${list}</div>`;
   }
 
   /** Ein Steuerelement je Entität nach Domain; Werte setzt _updateValues(). */
@@ -1197,42 +1481,10 @@ class KameraZentralePanel extends HTMLElement {
     box.innerHTML = ""; box.appendChild(el);
   }
 
-  /** Zoom/Pan für Player-Overlay und Live-Bild (Zustand bleibt über Neu-Rendern erhalten). */
+  /** Zoom/Pan für das Live-Bild (Zustand bleibt über Neu-Rendern erhalten). */
   _bindZoom() {
     const root = this.shadowRoot;
     const onBusy = (b) => { this._zoomBusy = b; if (!b && this._renderLater) { this._renderLater = false; this._render(); } };
-    const modal = root.getElementById("player-modal");
-    const pz = root.getElementById("player-zoom");
-    document.body.style.overscrollBehavior = modal ? "contain" : ""; // Seite hinter dem Overlay nicht scrollen/gummibandeln
-    if (modal && pz) {
-      const st = this._pz || (this._pz = { s: 1, x: 0, y: 0 });
-      const video = pz.querySelector("video"), bar = modal.querySelector(".pbar");
-      const q = (s) => bar.querySelector(s);
-      const play = q("[data-zplay]"), seek = q("[data-zseek]"), time = q("[data-ztime]"), reset = q("[data-zreset]");
-      let dragging = false;
-      const tick = () => {
-        if (!dragging && video.duration) seek.value = String(Math.round(video.currentTime / video.duration * 1000));
-        time.textContent = `${fmtClock(video.currentTime)} / ${fmtClock(video.duration)}`;
-      };
-      const toggle = () => { if (video.paused) video.play(); else video.pause(); };
-      const z = attachZoom(pz, pz.querySelector(".zoomin"), st, {
-        gestureTarget: modal, onBusy, onTap: toggle,
-        onChange: (on) => { reset.hidden = !on; },
-      });
-      reset.addEventListener("click", z.reset);
-      play.addEventListener("click", toggle);
-      seek.addEventListener("input", () => { dragging = true; if (video.duration) video.currentTime = seek.value / 1000 * video.duration; });
-      seek.addEventListener("change", () => { dragging = false; });
-      const mute = q("[data-zmute]"), speed = q("[data-zspeed]");
-      mute.addEventListener("click", () => { video.muted = !video.muted; mute.textContent = video.muted ? "🔇" : "🔊"; });
-      speed.addEventListener("click", () => { video.playbackRate = video.playbackRate === 1 ? 2 : 1; speed.textContent = `${video.playbackRate}×`; });
-      q("[data-zfs]").addEventListener("click", () => {
-        const f = pz.requestFullscreen || pz.webkitRequestFullscreen;
-        if (f) f.call(pz); else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-      });
-      video.addEventListener("timeupdate", tick);
-      video.addEventListener("loadedmetadata", tick);
-    }
     const sw = root.getElementById("stream");
     if (sw) {
       const rb = sw.querySelector(".zreset");
@@ -1323,7 +1575,6 @@ class KameraZentralePanel extends HTMLElement {
     }));
     $("img[data-thumb]", (el) => el.addEventListener("error", () => { el.style.display = "none"; }));
     $("[data-sort]", (el) => el.addEventListener("click", () => { try { localStorage.setItem("kz_sort", el.dataset.sort); } catch (e) { /* egal */ } this._render(); }));
-    $("[data-close-modal]", (el) => el.addEventListener("click", () => { this._clipSrc = ""; this._clipName = ""; this._clipNote = ""; this._render(); }));
     $("[data-at-cancel]", (el) => el.addEventListener("click", () => { this._atStop(); this._render(); }));
     $("[data-act]", (el) => {
       const eid = el.dataset.e;
@@ -1701,26 +1952,54 @@ const STYLE = `
     justify-content: center;
     z-index: 1001;
   }
-  .player-modal video {
-    width: 100%;
-    max-height: 80vh;
-    max-width: 100%;
-    display: block;
-    background: #000;
-  }
   .zoomwrap { position: relative; overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none; }
-  .player-modal .zoomwrap { width: 100%; max-height: 80vh; border-radius: 16px; background: #000; }
   .zoomin { width: 100%; height: 100%; transform-origin: 0 0; will-change: transform; }
   .zpill { position: absolute; top: 10px; right: 10px; z-index: 2; padding: 4px 12px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; font-size: .875em; opacity: 0; transition: opacity .3s; pointer-events: none; }
   .zpill.show { opacity: 1; }
   .zreset { display: none; position: absolute; top: 10px; left: 10px; z-index: 2; min-height: 32px; padding: 0 14px; border: 0; border-radius: 16px; background: rgba(0,0,0,.6); color: #fff; font-size: .9375em; cursor: pointer; }
   .zoomed .zreset { display: block; }
   .zhint { margin: 6px 0 0; font-size: .75em; opacity: .6; }
-  #player-modal { touch-action: none; overscroll-behavior: contain; }
-  .pbar { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 10px; padding: 4px 10px; border-radius: 14px; background: rgba(255,255,255,.12); color: #fff; font-size: .8125em; box-sizing: border-box; }
-  .pbar[hidden], .pbar [hidden] { display: none; }
-  .pbar button, .pbar a { border: 0; background: transparent; color: #fff; font-size: 1.2em; min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; text-decoration: none; }
-  .pbar input { flex: 1; min-width: 0; touch-action: auto; }
+  .pm { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: rgba(0,0,0,.96); color: #fff; touch-action: none; overscroll-behavior: contain; -webkit-user-select: none; user-select: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .pm button, .pm a { border: 0; background: transparent; color: #fff; cursor: pointer; text-decoration: none; -webkit-tap-highlight-color: transparent; }
+  .pm-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 16px; min-height: 52px; }
+  .pm-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .pm-title b { font-size: 1.0625em; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pm-title span { font-size: .8125em; opacity: .65; }
+  .pm-title span:empty { display: none; }
+  .pm-x, .pm-actions button, .pm-actions a { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: 22px; }
+  .pm-stage { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  .pm .zoomwrap { width: 100%; height: 100%; border-radius: 0; background: #000; }
+  .pm video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+  .pm-ctl { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 28px; pointer-events: none; opacity: 0; transition: opacity .25s; }
+  .pm-ctl.show { opacity: 1; }
+  .pm-ctl button { pointer-events: auto; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: rgba(20,20,20,.55); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+  .pm-ctl:not(.show) button { pointer-events: none; }
+  .pm-ctl .pm-play { width: 72px; height: 72px; padding: 18px; box-sizing: border-box; }
+  .pm-ctl .pm-skip { width: 52px; height: 52px; padding: 11px; box-sizing: border-box; }
+  .pm-ctl button:active { transform: scale(.92); }
+  .pm-spin { position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border: 4px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; pointer-events: none; }
+  .pm-spin[hidden], .pm-err[hidden] { display: none; }
+  .pm-err { position: absolute; left: 16px; right: 16px; top: 50%; transform: translateY(-50%); text-align: center; padding: 14px; border-radius: 12px; background: rgba(0,0,0,.7); pointer-events: none; }
+  .pm-hint { position: absolute; top: 50%; width: 40px; height: 40px; margin-top: -20px; display: flex; align-items: center; justify-content: center; opacity: 0; pointer-events: none; }
+  .pm-hint.l { left: 6px; } .pm-hint.r { right: 6px; }
+  .pm-hint.flash { animation: pmhint 1.6s ease-out; }
+  @keyframes pmhint { 0% { opacity: 0; } 15% { opacity: .85; } 70% { opacity: .85; } 100% { opacity: 0; } }
+  .pm-bottom { padding: 0 16px 8px; }
+  .pm-seek { position: relative; height: 44px; touch-action: none; cursor: pointer; }
+  .pm-track { position: absolute; left: 0; right: 0; top: 50%; height: 4px; margin-top: -2px; border-radius: 4px; background: rgba(255,255,255,.22); overflow: hidden; transition: height .12s, margin-top .12s; }
+  .pm-seek.drag .pm-track { height: 8px; margin-top: -4px; border-radius: 8px; }
+  .pm-buf, .pm-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; }
+  .pm-buf { background: rgba(255,255,255,.35); }
+  .pm-fill { background: #fff; }
+  .pm-knob { position: absolute; top: 50%; left: 0; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.5); transform: scale(0); transition: transform .12s; pointer-events: none; }
+  .pm-seek.drag .pm-knob { transform: scale(1); }
+  .pm-bubble { position: absolute; bottom: 100%; left: 0; transform: translate(-50%, 0); padding: 4px 10px; border-radius: 12px; background: rgba(40,40,40,.92); font-size: .875em; font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none; transition: opacity .12s; }
+  .pm-seek.drag .pm-bubble { opacity: 1; }
+  .pm-times { display: flex; justify-content: space-between; font-size: .8125em; opacity: .8; font-variant-numeric: tabular-nums; margin-top: -8px; }
+  .pm-actions { display: flex; justify-content: space-around; align-items: center; padding-top: 4px; }
+  .pm-actions .pm-txt { font-size: .9375em; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .pm-actions .on { color: #ff9f0a; }
+  .pm-actions [hidden] { display: none; }
   .spinner { width: 40px; height: 40px; border: 4px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 16px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .at-cancel { margin-top: 20px; min-height: 44px; padding: 0 24px; border: 0; border-radius: 22px; background: rgba(255,255,255,.2); color: #fff; font-size: 1em; cursor: pointer; }

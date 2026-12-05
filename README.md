@@ -6,6 +6,14 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.11.0 (Player neu – wie iOS-Fotos/YouTube)
+- Vollbild-Overlay (nur Panel-JS): Kopfzeile „Kamera · Heute 14:34“ mit 44-px-Schließen-Knopf, Video volle Breite mittig, großer runder Play/Pause-Knopf (72 px) mit „10 s zurück/vor“ darüber (blendet bei Wiedergabe nach 2,5 s aus, Tippen ins Bild blendet ein/aus). Nur SVG-Icons, keine Emojis, Dateiname nur noch im Download.
+- Eigene Zeitleiste (44-px-Touch-Zone, Spur 4 → 8 px beim Ziehen, 20-px-Knopf, Zeit-Blase über dem Finger, gepufferter Bereich heller, Zeiten „0:04“ / „-1:07“). Beim Ziehen wird das Video per `requestAnimationFrame` gedrosselt nachgeführt (`fastSeek` falls vorhanden, sonst höchstens alle 80 ms); beim Loslassen exakt gesetzt und die Wiedergabe fortgesetzt. Tippen auf die Spur springt dorthin.
+- Aktionsreihe: Stumm, Tempo 1×/1,5×/2×, Zoom-Reset (nur bei Zoom), Download, Vollbild. Stumm und Tempo werden gemerkt (localStorage).
+- Gesten: Wischen nach unten bei 1× schließt (ab 120 px, mit Nachzieh-Animation); Wischen links/rechts bei 1× = nächster/vorheriger Clip der aktuellen (gefilterten) Liste (ab 80 px). Doppeltippen-Zoom aus v0.10.0 bleibt.
+- Tastatur: Leertaste Play/Pause, ←/→ 10 s, Esc schließen, F Vollbild.
+- Ladeanzeige bis `canplay`, Fehlermeldung statt leerem Bild. Das Overlay liegt außerhalb des Panel-Renders: das Video-Element bleibt bei Panel-Updates erhalten, die Wiedergabe ruckelt nicht mehr.
+
 ### v0.10.0 (Zoom & Verschieben überarbeitet)
 - Player und Live-Bild: eigene Zoom-/Pan-Ebene (nur Panel-JS). Pinch 1–6× um den Fingermittelpunkt, 1 Finger verschiebt bei Zoom > 1, Doppeltippen 1× ↔ 2,5× (mit 200-ms-Animation), Mausrad zoomt um den Cursor (Schritt 1,15). Kleine Pille oben rechts zeigt kurz die Zoomstufe. Seiten-Scroll/-Zoom ist bei offenem Player gesperrt.
 - Player: native Controls entfallen; eigene Leiste unter dem Bild mit Play/Pause, Zeitleiste, Zeit/Dauer, Stumm, 1×/2×, Vollbild, „1×“ (Zoom zurück, nur bei Zoom) und Download. Antippen des Videos bei 1× = Play/Pause.
