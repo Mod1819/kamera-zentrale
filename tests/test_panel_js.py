@@ -284,3 +284,23 @@ def test_live_mode():
     assert _live_mode(4000, False) == "fallback"
     assert _live_mode(9000, True) == "stream"
     assert _live_mode(0, True) == "stream"
+
+
+def _plan(gesture, result):
+    import json
+    prog = (
+        "const vm=require('vm'),fs=require('fs');const c=vm.createContext({HTMLElement:class{},"
+        "customElements:{define(){}},location:{search:''},URLSearchParams});"
+        f"vm.runInContext(fs.readFileSync({json.dumps(str(JS))},'utf8'),c);"
+        f"console.log(vm.runInContext('autoplayPlan({json.dumps(gesture)},{json.dumps(result)})',c));"
+    )
+    r = subprocess.run(["node", "-e", prog], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_autoplay_plan():
+    assert _plan(False, "ok") == "sound" and _plan(True, "ok") == "sound"
+    assert _plan(False, "blocked") == "muted"
+    assert _plan(True, "blocked") == "manual"
+    assert _plan(False, "failed") == "manual" and _plan(True, "failed") == "manual"

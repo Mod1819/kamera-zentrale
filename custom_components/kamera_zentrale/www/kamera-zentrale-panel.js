@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.12.1 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.12.2 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -136,6 +136,12 @@ function liveMode(elapsedMs, streamPlaying) {
   if (streamPlaying) return "stream";
   return elapsedMs < LIVE_WAIT_MS ? "snapshot" : "fallback";
 }
+/** Autoplay-Entscheidung. playResult: 'ok' | 'blocked' (NotAllowedError) | 'failed'. -> 'sound' | 'muted' (stumm neu versuchen) | 'manual' (großer Play-Knopf). */
+function autoplayPlan(gesture, playResult) {
+  if (playResult === "ok") return "sound";
+  return playResult === "blocked" && !gesture ? "muted" : "manual";
+}
+const SLOW_MS = 8000;
 /** Erstes <video> unterhalb von n, Shadow-DOM rekursiv (ha-camera-stream -> ha-hls-player/ha-web-rtc-player). */
 function findVideo(n) {
   if (!n) return null;
@@ -493,11 +499,12 @@ class KameraZentralePanel extends HTMLElement {
     return `<div class="at-bar"><span class="at-txt">Kein Clip zu dieser Bewegung</span>${x}</div>`;
   }
 
-  async _play(filename, source = "ftp", folder = this._clips && this._clips.folder) {
+  async _play(filename, source = "ftp", folder = this._clips && this._clips.folder, gesture = false) {
     try {
       const path = `/api/${DOMAIN}/clip/${encodeURIComponent(folder)}/${encodeURIComponent(filename)}${source === "verbund" ? "?source=verbund" : ""}`;
       const signed = await this._hass.callWS({ type: "auth/sign_path", path });
       this._clipSrc = signed.path;
+      this._clipGesture = gesture;
       this._clipName = filename;
       this._clipSource = source;
       this._clipFolder = folder;
@@ -639,13 +646,15 @@ class KameraZentralePanel extends HTMLElement {
     host.innerHTML = `<div class="pm" id="player-modal">
       <div class="pm-head"><div class="pm-title"><b data-ptitle></b><span data-psub></span></div><button type="button" class="pm-x" data-pclose aria-label="Schließen">${I.close}</button></div>
       <div class="pm-stage">
-        <div class="zoomwrap" id="player-zoom"><div class="zoomin"><video playsinline autoplay></video></div><span class="zpill"></span></div>
+        <div class="zoomwrap" id="player-zoom"><div class="zoomin"><video playsinline webkit-playsinline preload="auto"></video></div><span class="zpill"></span></div>
+        <button type="button" class="pm-unmute" data-punmute hidden aria-label="Ton an">${I.mute}<span>Ton an</span></button>
         <div class="pm-ctl show">
           <button type="button" class="pm-skip" data-pback aria-label="10 Sekunden zurück">${I.back}</button>
           <button type="button" class="pm-play" data-pplay aria-label="Wiedergabe/Pause"><span class="pm-ico">${I.play}</span><span class="pm-spin" data-pspin></span></button>
           <button type="button" class="pm-skip" data-pfwd aria-label="10 Sekunden vor">${I.fwd}</button>
         </div>
         <div class="pm-err" data-perr hidden>Video konnte nicht geladen werden.</div>
+        <div class="pm-err pm-slow" data-pslow hidden>Video lädt langsam – Verbindung prüfen<button type="button" data-pretry>Erneut versuchen</button></div>
         <span class="pm-hint l" data-phl>${I.chev(true)}</span><span class="pm-hint r" data-phr>${I.chev(false)}</span>
       </div>
       <div class="pm-bottom">
@@ -665,11 +674,12 @@ class KameraZentralePanel extends HTMLElement {
     const q = (s) => modal.querySelector(s);
     const ctl = q(".pm-ctl"), playBtn = q("[data-pplay]"), seekEl = q("[data-pseek]"), bubble = q(".pm-bubble");
     const fill = q(".pm-fill"), buf = q(".pm-buf"), knob = q(".pm-knob");
-    const spin = q("[data-pspin]"), err = q("[data-perr]"), muteBtn = q("[data-pmute]"), rateBtn = q("[data-prate]"), zreset = q("[data-pzreset]");
+    const spin = q("[data-pspin]"), err = q("[data-perr]"), muteBtn = q("[data-pmute]"), unmuteBtn = q("[data-punmute]"), slow = q("[data-pslow]"), rateBtn = q("[data-prate]"), zreset = q("[data-pzreset]");
     document.body.style.overscrollBehavior = "contain"; // Seite hinter dem Overlay nicht scrollen/gummibandeln
 
     // Stumm/Tempo merken (überlebt Neuaufbau und App-Neustart)
-    video.muted = lsGet("kz_muted") === "1";
+    const savedMuted = () => lsGet("kz_muted") === "1"; // nur bei manueller Änderung geschrieben
+    video.muted = savedMuted();
     let rate = Number(lsGet("kz_rate")); if (!PLAYER_RATES.includes(rate)) rate = 1;
     const applyRate = () => { video.defaultPlaybackRate = rate; video.playbackRate = rate; rateBtn.textContent = fmtRate(rate); };
     const showMute = () => { muteBtn.innerHTML = video.muted ? I.mute : I.vol; muteBtn.classList.toggle("on", video.muted); };
@@ -682,7 +692,11 @@ class KameraZentralePanel extends HTMLElement {
       if (!video.paused && !drag) hideT = setTimeout(() => ctl.classList.remove("show"), 2500);
     };
     const toggleCtl = () => { if (ctl.classList.contains("show")) { clearTimeout(hideT); ctl.classList.remove("show"); } else showCtl(); };
-    const toggle = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); showCtl(); };
+    const toggle = () => {
+      if (video.paused) { if (manual) { manual = false; video.muted = savedMuted(); unmuteBtn.hidden = true; showMute(); armSlow(); spin.hidden = false; } video.play().catch(() => {}); }
+      else video.pause();
+      showCtl();
+    };
     const jump = (d) => { video.currentTime = Math.min(video.duration || 0, Math.max(0, video.currentTime + d)); showCtl(); };
 
     // Zeitleiste
@@ -745,7 +759,7 @@ class KameraZentralePanel extends HTMLElement {
       stage.style.transition = "transform .16s, opacity .16s";
       stage.style.transform = `translateX(${out * 100}%)`; stage.style.opacity = "0";
       await new Promise((r) => setTimeout(r, 160));
-      await this._play(n.filename, n.source, n.folder);
+      await this._play(n.filename, n.source, n.folder, true);
       stage.style.transition = "none"; stage.style.transform = `translateX(${-out * 40}%)`;
       requestAnimationFrame(() => requestAnimationFrame(() => settle()));
     };
@@ -798,7 +812,7 @@ class KameraZentralePanel extends HTMLElement {
     playBtn.addEventListener("click", toggle);
     q("[data-pback]").addEventListener("click", () => jump(-10));
     q("[data-pfwd]").addEventListener("click", () => jump(10));
-    muteBtn.addEventListener("click", () => { video.muted = !video.muted; lsSet("kz_muted", video.muted ? "1" : "0"); showMute(); });
+    muteBtn.addEventListener("click", () => { video.muted = !video.muted; unmuteBtn.hidden = true; lsSet("kz_muted", video.muted ? "1" : "0"); showMute(); });
     rateBtn.addEventListener("click", () => { rate = PLAYER_RATES[(PLAYER_RATES.indexOf(rate) + 1) % PLAYER_RATES.length]; lsSet("kz_rate", String(rate)); applyRate(); });
     q("[data-pfs]").addEventListener("click", fs);
 
@@ -809,11 +823,36 @@ class KameraZentralePanel extends HTMLElement {
     video.addEventListener("progress", paint);
     video.addEventListener("durationchange", paint);
     video.addEventListener("loadedmetadata", () => { applyRate(); paint(); });
-    video.addEventListener("loadstart", () => { spin.hidden = false; });
-    video.addEventListener("waiting", () => { spin.hidden = false; });
-    video.addEventListener("canplay", () => { spin.hidden = true; });
-    video.addEventListener("playing", () => { spin.hidden = true; });
-    video.addEventListener("error", () => { spin.hidden = true; err.hidden = false; ctl.classList.add("show"); });
+    // Ladering nur bei angeforderter Wiedergabe; nach SLOW_MS ohne canplay Hinweis + Neuversuch
+    let slowT = 0, manual = false;
+    const ready = () => { clearTimeout(slowT); spin.hidden = true; slow.hidden = true; };
+    const armSlow = () => { clearTimeout(slowT); slowT = setTimeout(() => { spin.hidden = true; slow.hidden = false; ctl.classList.add("show"); }, SLOW_MS); };
+    const busy = () => { if (!manual && err.hidden) spin.hidden = false; };
+    video.addEventListener("waiting", busy);
+    video.addEventListener("stalled", busy);
+    video.addEventListener("canplay", ready);
+    video.addEventListener("playing", ready);
+    video.addEventListener("error", () => { ready(); err.hidden = false; ctl.classList.add("show"); });
+    unmuteBtn.addEventListener("click", () => { video.muted = false; unmuteBtn.hidden = true; showMute(); });
+    q("[data-pretry]").addEventListener("click", () => this._play(this._clipName, this._clipSource, this._clipFolder, true));
+    const start = async (gesture) => {
+      manual = false; unmuteBtn.hidden = true; slow.hidden = true; spin.hidden = false; armSlow();
+      video.muted = gesture ? savedMuted() : video.muted;
+      const attempt = () => video.play().then(() => "ok", (e) => (e && e.name === "NotAllowedError" ? "blocked" : e && e.name === "AbortError" ? "aborted" : "failed"));
+      let res = await attempt();
+      if (res === "aborted") return; // neuer Clip hat übernommen
+      let plan = autoplayPlan(gesture, res);
+      if (plan === "muted") {
+        const wasMuted = video.muted;
+        video.muted = true; showMute();
+        res = await attempt();
+        if (res === "aborted") return;
+        plan = res === "ok" ? "muted" : "manual";
+        if (plan === "muted" && !wasMuted) unmuteBtn.hidden = false;
+      }
+      if (plan === "manual") { manual = true; ready(); video.muted = savedMuted(); showMute(); ctl.classList.add("show"); clearTimeout(hideT); }
+      showMute();
+    };
     icon();
 
     let loaded = "";
@@ -830,8 +869,9 @@ class KameraZentralePanel extends HTMLElement {
         if (loaded !== this._clipSrc) {
           loaded = this._clipSrc;
           Object.assign(st, { s: 1, x: 0, y: 0 }); z.apply();
-          err.hidden = true; spin.hidden = false; drag = false;
-          video.src = this._clipSrc; applyRate(); video.play().catch(() => {});
+          err.hidden = true; drag = false;
+          video.src = this._clipSrc; applyRate();
+          start(!!this._clipGesture);
           paint(); showCtl();
           for (const [sel, on] of [["[data-phl]", prev], ["[data-phr]", next]]) {
             const h = q(sel); h.classList.remove("flash"); if (on) { void h.offsetWidth; h.classList.add("flash"); }
@@ -1642,7 +1682,7 @@ class KameraZentralePanel extends HTMLElement {
     }));
     this._ptzBind(root);
     $("[data-det]", (el) => el.addEventListener("change", () => this._detSet(el)));
-    $("[data-clip]", (el) => el.addEventListener("click", () => this._play(el.dataset.clip, el.dataset.src, el.dataset.folder)));
+    $("[data-clip]", (el) => el.addEventListener("click", () => this._play(el.dataset.clip, el.dataset.src, el.dataset.folder, true)));
     $("[data-all]", (el) => el.addEventListener("click", () => { this._page = "all"; this._error = ""; this._loadAll(); }));
     $("[data-all-back]", (el) => el.addEventListener("click", () => { this._page = null; this._clipSrc = ""; this._clipName = ""; this._render(); }));
     const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* egal */ } };
@@ -1659,7 +1699,7 @@ class KameraZentralePanel extends HTMLElement {
     $("[data-at-view]", (el) => el.addEventListener("click", () => {
       const c = this._at && this._at.clip;
       this._atStop();
-      if (c) this._play(c.filename, c.source || "ftp"); else this._render();
+      if (c) this._play(c.filename, c.source || "ftp", undefined, true); else this._render();
     }));
     $("[data-act]", (el) => {
       const eid = el.dataset.e;
@@ -2075,6 +2115,11 @@ const STYLE = `
   .pm-ctl button { border: 0; margin: 0; color: #fff; -webkit-appearance: none; appearance: none; }
   .pm-spin[hidden], .pm-err[hidden] { display: none; }
   .pm-err { position: absolute; left: 16px; right: 16px; top: 50%; transform: translateY(-50%); text-align: center; padding: 14px; border-radius: 12px; background: rgba(0,0,0,.7); pointer-events: none; }
+  .pm-slow { pointer-events: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .pm-slow button { border: 0; border-radius: 18px; padding: 8px 16px; font: inherit; color: #fff; background: rgba(255,255,255,.22); }
+  .pm-unmute { position: absolute; top: 10px; right: 10px; z-index: 3; display: flex; align-items: center; gap: 6px; border: 0; border-radius: 18px; padding: 7px 12px 7px 9px; font: inherit; font-size: .875em; color: #fff; background: rgba(20,20,20,.65); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+  .pm-unmute svg { width: 20px; height: 20px; }
+  .pm-unmute[hidden] { display: none; }
   .pm-hint { position: absolute; top: 50%; width: 40px; height: 40px; margin-top: -20px; display: flex; align-items: center; justify-content: center; opacity: 0; pointer-events: none; }
   .pm-hint.l { left: 6px; } .pm-hint.r { right: 6px; }
   .pm-hint.flash { animation: pmhint 1.6s ease-out; }

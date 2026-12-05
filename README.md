@@ -6,6 +6,10 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.12.2 (Player: Autoplay-Policy)
+- Clip ohne Nutzergeste (Push-Link, `?clip=`, Warten): `play()` wird ausgewertet; bei `NotAllowedError` sofort stumm neu versuchen, dann Pille „Ton an“ oben rechts (hebt Stumm auf, ohne die gespeicherte Einstellung zu ändern). Scheitert auch das: Ladering aus, Steuerung sichtbar, großer Play-Knopf (Tippen startet mit Ton). Tippen im Panel startet wie bisher mit Ton.
+- Video mit `playsinline`, `webkit-playsinline`, `preload=auto`. Ladering nur bei angeforderter Wiedergabe, nie endlos: nach 8 s ohne `canplay` „Video lädt langsam – Verbindung prüfen“ + „Erneut versuchen“ (neue signierte URL).
+
 ### v0.12.1 (Live-Ansicht robust)
 - Live-Reiter (auch Push-Link-Wartemodus): sofort Standbild, Stream startet unsichtbar im Hintergrund und übernimmt erst, wenn das Video wirklich Bilder liefert (Polling alle 500 ms, Shadow-DOM rekursiv). Pille „LIVE“ (rot).
 - Kein Bild nach 4 s → Standbild-Modus mit Aktualisierung jede Sekunde (vorladen, erst nach `onload` tauschen, kein Flackern), Pille „Standbild · 1/s“; der Stream wird weiter versucht und automatisch übernommen. Alle Timer stoppen beim Verlassen, Reiterwechsel und im Hintergrund. Zoom/Pan wirkt auf Standbild und Stream. Ersetzt den 10-s-Platzhalter.
