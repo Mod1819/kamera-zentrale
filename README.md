@@ -6,6 +6,10 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.12.3 (Live: Vollbild + Gesten)
+- Live-Bild: Pille „LIVE“/„Standbild · 1/s“ oben links, Knopfleiste (1×, Vollbild) oben rechts mit 44-px-Touchzielen über Pille und Video – keine Überlappung mehr. Vollbild: `requestFullscreen` (webkit-Präfix) → iOS `webkitEnterFullscreen` → eigenes Overlay (Zoom/Pan funktionieren dort weiter, ✕ oder Esc schließt).
+- Pinch-Zoom/Pan: transparente Gestenebene über Standbild und Stream (`ha-camera-stream`/`img` sind `pointer-events:none`); Pinch zoomt zum Fingermittelpunkt, Doppeltippen 2,5× am Tipppunkt, Ein-Finger-Pan bei Zoom > 1. Clip-Player unverändert.
+
 ### v0.12.2 (Player: Autoplay-Policy)
 - Clip ohne Nutzergeste (Push-Link, `?clip=`, Warten): `play()` wird ausgewertet; bei `NotAllowedError` sofort stumm neu versuchen, dann Pille „Ton an“ oben rechts (hebt Stumm auf, ohne die gespeicherte Einstellung zu ändern). Scheitert auch das: Ladering aus, Steuerung sichtbar, großer Play-Knopf (Tippen startet mit Ton). Tippen im Panel startet wie bisher mit Ton.
 - Video mit `playsinline`, `webkit-playsinline`, `preload=auto`. Ladering nur bei angeforderter Wiedergabe, nie endlos: nach 8 s ohne `canplay` „Video lädt langsam – Verbindung prüfen“ + „Erneut versuchen“ (neue signierte URL).

@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.12.2 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.12.3 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -186,6 +186,11 @@ function pinchStep(prev, curr) {
   const d0 = dist(prev), m0 = mid(prev), m1 = mid(curr);
   return { k: d0 > 0 ? dist(curr) / d0 : 1, cx: m1.x, cy: m1.y, dx: m1.x - m0.x, dy: m1.y - m0.y };
 }
+/** Pinch-Fokus aus zwei Touch-Punkten (Container-Koordinaten): Mittelpunkt {x,y} + relativ zum Videorechteck {u,v} (0..1 = im Bild). */
+function pinchFocus(a, b, rect) {
+  const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+  return { x, y, u: rect && rect.w > 0 ? (x - rect.x) / rect.w : 0.5, v: rect && rect.h > 0 ? (y - rect.y) / rect.h : 0.5 };
+}
 const fmtClock = (t) => { t = Math.max(0, Math.floor(t || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
 // ---------- Player (v0.11.1): reine Funktionen ----------
 const SWIPE_CLOSE = 120, SWIPE_NAV = 80, PLAYER_RATES = [1, 1.5, 2];
@@ -216,6 +221,7 @@ const fmtZoom = (s) => `${(Math.round(s * 10) / 10).toString().replace(".", ",")
 
 /** Zoom/Pan auf `wrap` (Container, overflow:hidden) für `inner` (transformiert). `st` = {s,x,y} (wird in-place geführt, überlebt Neu-Rendern).
  *  opts: onChange(zoomed), onBusy(bool), onTap() (Antippen bei 1×), scrollY (1-Finger-Scrollen bei 1× erlauben), gestureTarget (iOS-Seitenzoom sperren).
+ *  opts.layer: transparente Gestenebene über dem Medium (fängt die Events statt Video/ha-camera-stream).
  *  Zoom-Pille `.zpill` im wrap zeigt die Skala kurz an. */
 function attachZoom(wrap, inner, st, opts = {}) {
   const pts = new Map(); // pointerId -> {x,y}
@@ -234,7 +240,7 @@ function attachZoom(wrap, inner, st, opts = {}) {
     inner.style.transform = st.s > 1 ? `translate(${st.x}px,${st.y}px) scale(${st.s})` : "";
     const z = st.s > 1;
     wrap.classList.toggle("zoomed", z);
-    wrap.style.touchAction = opts.scrollY && !z ? "pan-y" : "none";
+    wrap.style.touchAction = (opts.layer || wrap).style.touchAction = opts.scrollY && !z ? "pan-y" : "none";
     if (pill && st.s !== lastS) {
       pill.textContent = fmtZoom(st.s); pill.classList.add("show");
       clearTimeout(pillTimer); pillTimer = setTimeout(() => pill.classList.remove("show"), 1500);
@@ -263,7 +269,8 @@ function attachZoom(wrap, inner, st, opts = {}) {
       const cur = [...pts.values()].slice(0, 2);
       const p = pinchStep(prev, cur);
       // Fokus = vorheriger Mittelpunkt, danach Mittelpunkt-Verschiebung: Inhalt bleibt unter den Fingern
-      const z = zoomAt(st, p.k, (prev[0].x + prev[1].x) / 2, (prev[0].y + prev[1].y) / 2, wrap.clientWidth, wrap.clientHeight, rect());
+      const f = pinchFocus(prev[0], prev[1], rect());
+      const z = zoomAt(st, p.k, f.x, f.y, wrap.clientWidth, wrap.clientHeight, rect());
       set({ s: z.s, x: z.x + p.dx, y: z.y + p.dy });
       prev = cur; e.preventDefault();
     } else if (st.s > 1) {
@@ -891,7 +898,7 @@ class KameraZentralePanel extends HTMLElement {
   // ---------- Rendering ----------
 
   _render() {
-    if (this._zoomBusy) { this._renderLater = true; return; } // nie mitten in einer Geste neu aufbauen
+    if (this._zoomBusy || this._fsOv) { this._renderLater = true; return; } // nie mitten in einer Geste neu aufbauen
     this._ptzEnd(true); // DOM wird ersetzt: pointerup käme nie an
     this._liveStop();
     const root = this.shadowRoot;
@@ -970,7 +977,7 @@ class KameraZentralePanel extends HTMLElement {
       const lenses = this._lenses(cam);
       const seg = lenses.length > 1
         ? `<div class="seg lens-seg">${lenses.map((l) => `<button class="${l.index === live.index ? "act" : ""}" data-lens="${l.index}">${esc(l.label)}</button>`).join("")}</div>` : "";
-      const stream = `${seg}<div class="atbox">${this._atBarHtml()}<div id="stream" class="zoomwrap"><div class="zoomin">${this._streamInner(live)}</div><span class="zpill"></span><span class="livepill" hidden></span><button class="zctl zreset" type="button" hidden>1×</button></div></div><p class="zhint">Digitaler Zoom (Pinch/Doppeltippen) – der PTZ-Zoom bleibt eigenständig.</p>`;
+      const stream = `${seg}<div class="atbox">${this._atBarHtml()}<div id="stream" class="zoomwrap"><div class="zoomin">${this._streamInner(live)}</div><span class="zpill"></span><div class="zgest"></div><span class="livepill" hidden></span><div class="zbar"><button class="zctl zreset" type="button" hidden>1×</button><button class="zctl zfs" type="button" aria-label="Vollbild">⛶</button><button class="zctl zx" type="button" aria-label="Vollbild schließen">✕</button></div></div></div><p class="zhint">Digitaler Zoom (Pinch/Doppeltippen) – der PTZ-Zoom bleibt eigenständig.</p>`;
       return ptz ? `<div class="live-wrap"><div>${stream}</div>${ptz}</div>` : stream;
     }
     if (this._tab === "aufnahmen") return this._clipsHtml();
@@ -1601,6 +1608,44 @@ class KameraZentralePanel extends HTMLElement {
     tick();
   }
 
+  _fsNative() { return document.fullscreenElement || document.webkitFullscreenElement; }
+  _fsSync(w) { w.classList.toggle("fsmode", !!this._fsNative() || !!this._fsOv); this._lzCtl && this._lzCtl.apply(); }
+  /** Vollbild: requestFullscreen (webkit-Präfix, Desktop/iPad) -> sonst eigenes Overlay (iPhone), damit Zoom/Pan erhalten bleiben. */
+  _liveFs(w) {
+    const req = w.requestFullscreen || w.webkitRequestFullscreen;
+    if (req) {
+      try { const r = req.call(w); if (r && r.catch) r.catch(() => this._fsOpen(w)); return; } catch (e) { /* weiter */ }
+    }
+    const v = findVideo(w);
+    // iOS: bewusst KEIN video.webkitEnterFullscreen (nativer Player kann nicht frei zoomen) -> eigenes Overlay
+    this._fsOpen(w);
+  }
+  _liveFsExit(w) {
+    if (this._fsOv) return this._fsClose(w);
+    const x = document.exitFullscreen || document.webkitExitFullscreen;
+    if (x && this._fsNative()) x.call(document);
+  }
+  _fsOpen(w) {
+    if (this._fsOv) return;
+    const ov = document.createElement("div"), ph = document.createComment("fs");
+    ov.className = "kzfs";
+    w.parentNode.insertBefore(ph, w); ov.appendChild(w);
+    this.shadowRoot.appendChild(ov);
+    this._fsOv = ov; this._fsPh = ph;
+    this._fsKey = (e) => { if (e.key === "Escape") this._fsClose(w); };
+    document.addEventListener("keydown", this._fsKey);
+    this._fsSync(w);
+  }
+  _fsClose(w) {
+    const ov = this._fsOv;
+    if (!ov) return;
+    document.removeEventListener("keydown", this._fsKey);
+    if (this._fsPh.parentNode) this._fsPh.replaceWith(w); else w.remove(); // Panel wurde inzwischen neu gerendert
+    ov.remove(); this._fsOv = null; this._fsPh = null;
+    this._fsSync(w);
+    if (this._renderLater) { this._renderLater = false; this._render(); }
+  }
+
   /** Zoom/Pan für das Live-Bild (Zustand bleibt über Neu-Rendern erhalten). */
   _bindZoom() {
     const root = this.shadowRoot;
@@ -1608,8 +1653,13 @@ class KameraZentralePanel extends HTMLElement {
     const sw = root.getElementById("stream");
     if (sw) {
       const rb = sw.querySelector(".zreset");
-      this._lzCtl = attachZoom(sw, sw.querySelector(".zoomin"), this._lz || (this._lz = { s: 1, x: 0, y: 0 }), { scrollY: true, onBusy, onChange: (on) => { rb.hidden = !on; } });
+      this._lzCtl = attachZoom(sw, sw.querySelector(".zoomin"), this._lz || (this._lz = { s: 1, x: 0, y: 0 }), { scrollY: true, layer: sw.querySelector(".zgest"), onBusy, onChange: (on) => { rb.hidden = !on; } });
       rb.addEventListener("click", this._lzCtl.reset);
+      sw.querySelector(".zfs").addEventListener("click", () => this._liveFs(sw));
+      sw.querySelector(".zx").addEventListener("click", () => this._liveFsExit(sw));
+      sw.addEventListener("fullscreenchange", () => this._fsSync(sw));
+      sw.addEventListener("webkitfullscreenchange", () => this._fsSync(sw));
+      this._fsSync(sw);
     }
   }
 
@@ -2081,12 +2131,22 @@ const STYLE = `
   .zoomin { width: 100%; height: 100%; transform-origin: 0 0; will-change: transform; }
   .zpill { position: absolute; top: 10px; right: 10px; z-index: 2; padding: 4px 12px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; font-size: .875em; opacity: 0; transition: opacity .3s; pointer-events: none; }
   .zpill.show { opacity: 1; }
-  .livepill { position: absolute; top: 10px; left: 10px; z-index: 2; padding: 4px 12px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; font-size: .875em; pointer-events: none; }
+  .livepill { position: absolute; top: 10px; left: 10px; z-index: 2; max-width: calc(100% - 140px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 12px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; font-size: .875em; pointer-events: none; }
   .livepill[hidden] { display: none; }
   .livepill.on { background: #e5342b; font-weight: 600; letter-spacing: .04em; }
-  .zoomwrap.zoomed .livepill { top: 52px; }
-  .zreset { display: none; position: absolute; top: 10px; left: 10px; z-index: 2; min-height: 32px; padding: 0 14px; border: 0; border-radius: 16px; background: rgba(0,0,0,.6); color: #fff; font-size: .9375em; cursor: pointer; }
-  .zoomed .zreset { display: block; }
+  .zgest { position: absolute; inset: 0; z-index: 3; touch-action: none; }
+  .zoomin img, .zoomin ha-camera-stream { pointer-events: none !important; }
+  .zbar { position: absolute; top: 4px; right: 4px; z-index: 4; display: flex; gap: 4px; pointer-events: none; }
+  .zbar .zctl { pointer-events: auto; min-width: 44px; height: 44px; padding: 0 12px; border: 0; border-radius: 22px; background: rgba(0,0,0,.6); color: #fff; font: inherit; font-size: 1.0625em; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .zbar .zreset { display: none; }
+  .zoomed .zbar .zreset { display: block; }
+  .zbar .zx { display: none; }
+  .fsmode .zbar .zx { display: block; }
+  .fsmode .zbar .zfs { display: none; }
+  .zpill { right: 56px; }
+  #stream.fsmode { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; max-height: none; }
+  .fsmode .big { aspect-ratio: auto; height: 100%; max-height: none; }
+  .kzfs { position: fixed; inset: 0; z-index: 1100; background: #000; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
   .zhint { margin: 6px 0 0; font-size: .75em; opacity: .6; }
   .pm { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: rgba(0,0,0,.96); color: #fff; touch-action: none; overscroll-behavior: contain; -webkit-user-select: none; user-select: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   .pm button, .pm a { border: 0; background: transparent; color: #fff; cursor: pointer; text-decoration: none; -webkit-tap-highlight-color: transparent; }

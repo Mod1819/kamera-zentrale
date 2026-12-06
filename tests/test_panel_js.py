@@ -304,3 +304,16 @@ def test_autoplay_plan():
     assert _plan(False, "blocked") == "muted"
     assert _plan(True, "blocked") == "manual"
     assert _plan(False, "failed") == "manual" and _plan(True, "failed") == "manual"
+
+
+def test_pinch_focus():
+    import json
+    prog = (
+        "const vm=require('vm'),fs=require('fs');const c=vm.createContext({HTMLElement:class{},"
+        "customElements:{define(){}},location:{search:''},URLSearchParams});"
+        f"vm.runInContext(fs.readFileSync({json.dumps(str(JS))},'utf8'),c);"
+        "console.log(JSON.stringify(vm.runInContext('pinchFocus({x:100,y:50},{x:200,y:150},{x:0,y:25,w:400,h:200})',c)));"
+    )
+    r = subprocess.run(["node", "-e", prog], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {"x": 150, "y": 100, "u": 0.375, "v": 0.375}
