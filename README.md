@@ -6,6 +6,10 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.13.0 (Erkennungs-Symbole je Clip + Filter)
+- Jeder Clip zeigt, was ihn ausgelöst hat: Person, Fahrzeug, Tier, Klingel oder nur Bewegung (neues Modul `events.py`: „on“-Zeitpunkte der Reolink-Erkennungssensoren aus der Recorder-History, Clip-Fenster [Start − 10 s, nächster Clip bzw. Start + 180 s, max. 600 s]; eine Abfrage je Kamera, 60 s Cache). `clips/list` und `clips/all` liefern `types` und `primary`. Ohne Recorder/Daten: `types = []` (Symbol „unbekannt“, Clip bleibt sichtbar).
+- Panel: Symbole neben der Uhrzeit (Kamera-Reiter, „Alle Aufnahmen“, Player-Kopfzeile), Person/Klingel mit Akzent-Balken, „nur Bewegung“ grau. Filter-Chips (Mehrfachauswahl, `kz_type_filter`) + Schalter „Nur Bewegung ausblenden“ (`kz_hide_motion`); Wischen im Player respektiert die Filter.
+
 ### v0.12.3 (Live: Vollbild + Gesten)
 - Live-Bild: Pille „LIVE“/„Standbild · 1/s“ oben links, Knopfleiste (1×, Vollbild) oben rechts mit 44-px-Touchzielen über Pille und Video – keine Überlappung mehr. Vollbild: `requestFullscreen` (webkit-Präfix) → iOS `webkitEnterFullscreen` → eigenes Overlay (Zoom/Pan funktionieren dort weiter, ✕ oder Esc schließt).
 - Pinch-Zoom/Pan: transparente Gestenebene über Standbild und Stream (`ha-camera-stream`/`img` sind `pointer-events:none`); Pinch zoomt zum Fingermittelpunkt, Doppeltippen 2,5× am Tipppunkt, Ein-Finger-Pan bei Zoom > 1. Clip-Player unverändert.

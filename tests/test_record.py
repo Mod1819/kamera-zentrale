@@ -280,7 +280,8 @@ async def test_clips_all(hass, hass_ws_client, cams, media):
         res = (await ws.receive_json())["result"]
         assert [c["camera_name"] for c in res["clips"]] == ["Gartenhaus", "Garten"]
         assert res["clips"][1] == {"camera_id": cams["Garten"].id, "camera_name": "Garten", "folder": "Garten", "filename": DAY,
-                                   "time": "2026-11-02T08:00:00", "thumb": True, "source": "ftp"}
+                                   "time": "2026-11-02T08:00:00", "thumb": True, "source": "ftp",
+                                   "types": [], "primary": None}  # Recorder im Test nicht geladen
         assert res["errors"] == [{"camera_id": cams["Hof"].id, "message": "weg"}]
         # Hof ausblenden -> kein Fehler mehr; mit include_hidden wieder dabei
         await hass.data[DOMAIN]["settings"].async_set_hidden(cams["Hof"].id, True)

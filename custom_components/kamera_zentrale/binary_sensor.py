@@ -29,7 +29,7 @@ REFRESH_INTERVAL = timedelta(minutes=10)
 TYPE_LABELS = {"people": "Person", "vehicle": "Fahrzeug", "dog_cat": "Tier", "md": "Bewegung"}
 # Typ -> Reolink-translation_key des binary_sensor (Fallback: Endung der entity_id)
 SOURCE_KEYS: dict[str, tuple[str, ...]] = {
-    "people": ("person",), "vehicle": ("vehicle",), "dog_cat": ("pet", "animal", "dog_cat"), "md": ("motion",),
+    "visitor": ("visitor",), "people": ("person",), "vehicle": ("vehicle",), "dog_cat": ("pet", "animal", "dog_cat"), "md": ("motion",),
 }
 ENTITY_SUFFIX = "clip_ausloser"
 FALLBACK_TYPES = [t for t in detection.TYPES if t != "md"]  # ohne gelesene Matrix

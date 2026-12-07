@@ -216,6 +216,25 @@ function neighborClip(list, cur, step) {
   const i = (list || []).findIndex((x) => x.filename === cur.filename && (x.source || "ftp") === (cur.source || "ftp") && x.folder === cur.folder);
   return i < 0 ? null : list[i + step] || null;
 }
+/** Auslöser-Typen eines Clips -> Symbole (Reihenfolge = Wichtigkeit); "md" nur, wenn nichts Besseres da ist. */
+const TYPE_ICONS = { visitor: ["doorbell", "Klingel"], people: ["account", "Person"], vehicle: ["car", "Fahrzeug"], dog_cat: ["paw", "Tier"], md: ["motion-sensor", "Nur Bewegung"] };
+const TYPE_FILTERS = [["people", "Personen"], ["vehicle", "Fahrzeuge"], ["dog_cat", "Tiere"], ["visitor", "Klingeln"], ["md", "Nur Bewegung"]];
+function iconTypes(types) {
+  const t = (types || []).filter((x) => TYPE_ICONS[x]);
+  const main = t.filter((x) => x !== "md");
+  return main.length ? main : t;
+}
+/** Filter: filter = aktive Kategorien (null = alle); Clips ohne types sind „unbekannt“ und bleiben immer sichtbar.
+ *  Nur-Bewegung-Clips (nur "md") hängen an "md" und verschwinden bei hideMotionOnly. */
+function filterByTypes(clips, filter, hideMotionOnly) {
+  const on = (k) => !filter || filter.includes(k);
+  return (clips || []).filter((c) => {
+    const t = iconTypes(c.types);
+    if (!t.length) return true;
+    if (t.length === 1 && t[0] === "md") return on("md") && !hideMotionOnly;
+    return t.some((x) => on(x));
+  });
+}
 const fmtRate = (r) => `${String(r).replace(".", ",")}×`;
 const fmtZoom = (s) => `${(Math.round(s * 10) / 10).toString().replace(".", ",")}×`;
 
@@ -557,6 +576,19 @@ class KameraZentralePanel extends HTMLElement {
   // ---------- Alle Aufnahmen ----------
 
   _allSel() { try { const v = JSON.parse(localStorage.getItem("kz_all_sel") || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+  _typeFilter() { try { const v = JSON.parse(localStorage.getItem("kz_type_filter") || "null"); return Array.isArray(v) ? v : null; } catch (e) { return null; } }
+  _hideMotion() { return lsGet("kz_hide_motion") === "1"; }
+  _typed(clips) { return filterByTypes(clips, this._typeFilter(), this._hideMotion()); }
+  _typeBar() {
+    const f = this._typeFilter();
+    const chips = TYPE_FILTERS.map(([k, label]) => `<button class="tchip${!f || f.includes(k) ? " act" : ""}" data-tf="${k}">${esc(label)}</button>`).join("");
+    return `<div class="tbar"><div class="tchips">${chips}</div><label class="thide"><input type="checkbox" data-hidemo${this._hideMotion() ? " checked" : ""}> Nur Bewegung ausblenden</label></div>`;
+  }
+  _typeIcons(types) {
+    const t = iconTypes(types);
+    if (!t.length) return `<ha-icon class="ti unk" icon="mdi:help-circle-outline" title="Unbekannt"></ha-icon>`;
+    return t.map((k) => `<ha-icon class="ti ti-${k}" icon="mdi:${TYPE_ICONS[k][0]}" title="${TYPE_ICONS[k][1]}"></ha-icon>`).join("");
+  }
   _allVerbund() { try { return localStorage.getItem("kz_all_verbund") === "1"; } catch (e) { return false; } }
   _camColor(id) { const i = (this._cameras || []).findIndex((c) => c.id === id); return CAM_COLORS[(i < 0 ? 0 : i) % CAM_COLORS.length]; }
 
@@ -573,7 +605,7 @@ class KameraZentralePanel extends HTMLElement {
 
   _allShown() {
     const sel = this._allSel(), onlyV = this._allVerbund();
-    return ((this._all && this._all.clips) || []).filter((x) => (!sel.length || sel.includes(x.camera_id)) && (!onlyV || x.source === "verbund"));
+    return this._typed((this._all && this._all.clips) || []).filter((x) => (!sel.length || sel.includes(x.camera_id)) && (!onlyV || x.source === "verbund"));
   }
 
   _allHtml() {
@@ -600,7 +632,7 @@ class KameraZentralePanel extends HTMLElement {
       const rows = grouped[day].map((x) => this._clipRow(x, x.folder, true)).join("");
       return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${rows}</ul></div>`;
     }).join("") : `<p class="muted">Keine Aufnahmen.</p>`;
-    return `${head}${chips}${sortBar}${errs}<div class="clips-container">${list}</div>`;
+    return `${head}${chips}${this._typeBar()}${sortBar}${errs}<div class="clips-container">${list}</div>`;
   }
 
   /** Eine Clip-Zeile (Vorschaubild, Uhrzeit, optional Kamera-Pille, Verbund-Badge). */
@@ -609,7 +641,8 @@ class KameraZentralePanel extends HTMLElement {
     const badge = src === "verbund" ? `<span class="badge"><ha-icon icon="mdi:link-variant"></ha-icon>Verbund</span>` : "";
     const pill = withCam ? `<span class="cam-pill" style="background:${this._camColor(x.camera_id)}">${esc(x.camera_name)}</span>` : "";
     const act = x.filename === this._clipName && src === (this._clipSource || "ftp") && folder === this._clipFolder;
-    return `<li class="${act ? "act" : ""}" data-clip="${esc(x.filename)}" data-src="${src}" data-folder="${esc(folder)}">${this._thumbHtml(x, folder)}<span class="clip-info"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span><span class="clip-tags">${pill}${badge}</span>${withCam ? "" : `<span class="file">${esc(x.filename)}</span>`}</span></li>`;
+    const it = iconTypes(x.types), cls = it.includes("visitor") || it.includes("people") ? " hl" : it.length === 1 && it[0] === "md" ? " mo" : "";
+    return `<li class="${act ? "act" : ""}${cls}" data-clip="${esc(x.filename)}" data-src="${src}" data-folder="${esc(folder)}">${this._thumbHtml(x, folder)}<span class="clip-info"><span class="trow"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span><span class="ticons">${this._typeIcons(x.types)}</span></span><span class="clip-tags">${pill}${badge}</span>${withCam ? "" : `<span class="file">${esc(x.filename)}</span>`}</span></li>`;
   }
 
   // ---------- Player (v0.11.1): persistentes Overlay in #player-host ----------
@@ -620,7 +653,7 @@ class KameraZentralePanel extends HTMLElement {
     let clips = [];
     if (this._cam && this._clips && this._clips.clips) {
       const cam = this._camera();
-      clips = this._clips.clips.map((x) => ({ ...x, folder: this._clips.folder, camera_name: x.camera_name || (cam && cam.name) || "" }));
+      clips = this._typed(this._clips.clips).map((x) => ({ ...x, folder: this._clips.folder, camera_name: x.camera_name || (cam && cam.name) || "" }));
     } else if (this._page === "all") clips = this._allShown();
     return Object.values(groupByDay(clips, oldest)).flat();
   }
@@ -651,7 +684,7 @@ class KameraZentralePanel extends HTMLElement {
       chev: (l) => svg(l ? `<path d="M15 5l-7 7 7 7"/>` : `<path d="M9 5l7 7-7 7"/>`),
     };
     host.innerHTML = `<div class="pm" id="player-modal">
-      <div class="pm-head"><div class="pm-title"><b data-ptitle></b><span data-psub></span></div><button type="button" class="pm-x" data-pclose aria-label="Schließen">${I.close}</button></div>
+      <div class="pm-head"><div class="pm-title"><div class="pm-row"><b data-ptitle></b><span class="ticons" data-picons></span></div><span data-psub></span></div><button type="button" class="pm-x" data-pclose aria-label="Schließen">${I.close}</button></div>
       <div class="pm-stage">
         <div class="zoomwrap" id="player-zoom"><div class="zoomin"><video playsinline webkit-playsinline preload="auto"></video></div><span class="zpill"></span></div>
         <button type="button" class="pm-unmute" data-punmute hidden aria-label="Ton an">${I.mute}<span>Ton an</span></button>
@@ -870,6 +903,7 @@ class KameraZentralePanel extends HTMLElement {
         const name = (meta && meta.camera_name) || (cam && cam.name) || "";
         const when = meta ? `${fmtDate(meta.time)} ${new Date(meta.time).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}` : "";
         q("[data-ptitle]").textContent = [name, when].filter(Boolean).join(" · ");
+        q("[data-picons]").innerHTML = meta ? this._typeIcons(meta.types) : "";
         q("[data-psub]").textContent = this._clipNote || "";
         const dl = q("[data-pdl]"); dl.href = this._clipSrc; dl.setAttribute("download", this._clipName || "clip.mp4");
         const prev = neighborClip(this._navList(), cur(), -1), next = neighborClip(this._navList(), cur(), 1);
@@ -1504,16 +1538,17 @@ class KameraZentralePanel extends HTMLElement {
     if (c.error) return `<p class="err">${esc(c.error)}</p>`;
 
     const oldest = this._sortOldest();
-    const grouped = groupByDay(c.clips, oldest);
+    const shown = this._typed(c.clips);
+    const grouped = groupByDay(shown, oldest);
     const days = Object.keys(grouped);
     const sortBar = c.clips.length ? `<div class="seg sort-seg"><button class="${oldest ? "" : "act"}" data-sort="new">Neueste zuerst</button><button class="${oldest ? "act" : ""}" data-sort="old">Älteste zuerst</button></div>` : "";
-    const list = c.clips.length
+    const list = shown.length
       ? days.map((day) => {
         const clips = grouped[day].map((x) => this._clipRow(x, c.folder, false)).join("");
         return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${clips}</ul></div>`;
       }).join("")
       : `<p class="muted">Keine Aufnahmen.</p>`;
-    return `${sortBar}<div class="clips-container">${list}</div>`;
+    return `${c.clips.length ? this._typeBar() : ""}${sortBar}<div class="clips-container">${list}</div>`;
   }
 
   /** Ein Steuerelement je Entität nach Domain; Werte setzt _updateValues(). */
@@ -1734,6 +1769,12 @@ class KameraZentralePanel extends HTMLElement {
     $("[data-det]", (el) => el.addEventListener("change", () => this._detSet(el)));
     $("[data-clip]", (el) => el.addEventListener("click", () => this._play(el.dataset.clip, el.dataset.src, el.dataset.folder, true)));
     $("[data-all]", (el) => el.addEventListener("click", () => { this._page = "all"; this._error = ""; this._loadAll(); }));
+    $("[data-tf]", (el) => el.addEventListener("click", () => {
+      const k = el.dataset.tf, all = TYPE_FILTERS.map((x) => x[0]), cur = this._typeFilter() || all;
+      lsSet("kz_type_filter", JSON.stringify(cur.includes(k) ? cur.filter((i) => i !== k) : [...cur, k]));
+      this._render();
+    }));
+    $("[data-hidemo]", (el) => el.addEventListener("change", () => { lsSet("kz_hide_motion", el.checked ? "1" : "0"); this._render(); }));
     $("[data-all-back]", (el) => el.addEventListener("click", () => { this._page = null; this._clipSrc = ""; this._clipName = ""; this._render(); }));
     const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* egal */ } };
     $("[data-all-clear]", (el) => el.addEventListener("click", () => { store("kz_all_sel", "[]"); store("kz_all_verbund", "0"); this._render(); }));
@@ -2272,6 +2313,24 @@ const STYLE = `
   .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .clip-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; align-items: flex-start; }
   .clip-info .time { font-size: 1.25em; }
+  .trow { display: flex; align-items: center; gap: 8px; }
+  .ticons { display: inline-flex; align-items: center; gap: 4px; }
+  .ti { --mdc-icon-size: 18px; width: 18px; height: 18px; }
+  .ti-people { color: var(--primary-color, #0a84ff); }
+  .ti-visitor { color: #ff9f0a; }
+  .ti-md, .ti.unk { color: gray; }
+  .ti-md { opacity: 0.5; }
+  .clips-list li.act .ti { color: #fff; }
+  .clips-list li.hl { box-shadow: inset 3px 0 0 var(--primary-color, #0a84ff); }
+  .clips-list li.mo .time { color: gray; }
+  .clips-list li.act.mo .time { color: #fff; }
+  .pm-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .pm-title .ticons { opacity: 1; flex: none; }
+  .tbar { margin: 0 0 12px; }
+  .tchips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+  .tchip { border: 0; font: inherit; font-size: 0.875em; min-height: 32px; padding: 0 12px; border-radius: 16px; cursor: pointer; background: rgba(127, 127, 127, 0.16); color: var(--primary-text-color, #000); }
+  .tchip.act { background: var(--primary-color, #0a84ff); color: #fff; font-weight: 600; }
+  .thide { font-size: 0.875em; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .clip-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .clip-tags .badge { margin-left: 0; }
   .cam-pill { color: #fff; font-size: 0.75em; font-weight: 600; padding: 2px 10px; border-radius: 10px; }

@@ -317,3 +317,20 @@ def test_pinch_focus():
     r = subprocess.run(["node", "-e", prog], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == {"x": 150, "y": 100, "u": 0.375, "v": 0.375}
+
+
+def test_filter_by_types():
+    clips = [{"f": "u"}, {"f": "p", "types": ["people", "md"]}, {"f": "m", "types": ["md"]},
+             {"f": "v", "types": ["vehicle"]}, {"f": "d", "types": ["visitor", "people"]}]
+
+    def run(flt, hide):
+        import json
+        r = _js(f"filterByTypes({json.dumps(clips)},{json.dumps(flt)},{json.dumps(hide)}).map(c=>c.f).join('')")
+        return r
+
+    assert run(None, False) == "upmvd"                      # alles an
+    assert run(None, True) == "upvd"                        # Nur-Bewegung ausblenden
+    assert run(["people"], False) == "upd"                  # unbekannt bleibt; Fahrzeug/Bewegung raus
+    assert run(["md"], False) == "um"
+    assert run([], False) == "u"                            # nur unbekannt
+    assert run(["vehicle"], False) == "uv"
