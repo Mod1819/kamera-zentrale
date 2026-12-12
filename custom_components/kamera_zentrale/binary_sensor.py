@@ -20,7 +20,7 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
-from . import detection
+from . import detection, recording
 from .const import DOMAIN, REOLINK_DOMAIN, SIGNAL_MATRIX
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,6 +65,18 @@ def _sources(hass: HomeAssistant, device_id: str) -> dict[str, str]:
     return source_map(er.async_entries_for_device(er.async_get(hass), device_id))
 
 
+def fix_device(hass: HomeAssistant, entity_id: str, device_id: str) -> None:
+    """Eintrag muss am Reolink-Kameragerät hängen (nicht an einem eigenen Service-Gerät)."""
+    reg = er.async_get(hass)
+    if (ent := reg.async_get(entity_id)) and ent.device_id != device_id:
+        _LOGGER.info("%s: Gerät %s -> %s", entity_id, ent.device_id, device_id)
+        reg.async_update_entity(entity_id, device_id=device_id)
+
+
+def object_id(device: dr.DeviceEntry, suffix: str) -> str:
+    return f"{slugify(device.name_by_user or device.name or device.id)}_{suffix}"
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     known: set[str] = set()
 
@@ -83,7 +95,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                 continue
             if source_map(entries):  # nur Geräte mit Erkennungssensoren (Kameras)
                 known.add(dev.id)
-                new.append(ClipTrigger(dev))
+                new += [ClipTrigger(dev), RecordingProblem(dev)]
         if new:
             async_add_entities(new)
 
@@ -102,7 +114,8 @@ class ClipTrigger(BinarySensorEntity):
         self._attr_unique_id = f"{DOMAIN}_{device.id}_clip_trigger"
         self._attr_device_info = DeviceInfo(identifiers=set(device.identifiers))
         # Vorgabe für NEUE Einträge: binary_sensor.<gerätename>_clip_ausloser (bestehende behalten ihre entity_id)
-        self.entity_id = f"binary_sensor.{slugify(device.name_by_user or device.name or device.id)}_{ENTITY_SUFFIX}"
+        self.entity_id = f"binary_sensor.{object_id(device, ENTITY_SUFFIX)}"
+        self._device = device
         self._enabled: list[str] = list(FALLBACK_TYPES)
         self._updated: str | None = None
         self._sources: dict[str, str] = {}
@@ -113,6 +126,9 @@ class ClipTrigger(BinarySensorEntity):
 
     async def async_added_to_hass(self) -> None:
         self._fix_device()
+        self._watch = recording.get_watch(self.hass, self._device)
+        self.async_on_remove(async_track_time_interval(self.hass, self._watch.async_refresh, recording.CHECK_INTERVAL))
+        self.hass.async_create_task(self._watch.async_refresh())
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_MATRIX, self._on_signal))
         self.async_on_remove(async_track_time_interval(self.hass, self._refresh, REFRESH_INTERVAL))
         self.async_on_remove(self._unsubscribe)
@@ -128,10 +144,7 @@ class ClipTrigger(BinarySensorEntity):
     @callback
     def _fix_device(self) -> None:
         """Eintrag muss am Reolink-Kameragerät hängen (nicht an einem eigenen Service-Gerät)."""
-        reg = er.async_get(self.hass)
-        if (ent := reg.async_get(self.entity_id)) and ent.device_id != self._device_id:
-            _LOGGER.info("Clip-Auslöser %s: Gerät %s -> %s", self.entity_id, ent.device_id, self._device_id)
-            reg.async_update_entity(self.entity_id, device_id=self._device_id)
+        fix_device(self.hass, self.entity_id, self._device_id)
 
     # ---- Matrix ----
     async def _refresh(self, _now=None) -> None:
@@ -192,7 +205,11 @@ class ClipTrigger(BinarySensorEntity):
             (eid, t) for eid, t in self._sources.items()
             if t in self._enabled and (s := self.hass.states.get(eid)) is not None and s.state == "on"
         ]
-        self._attr_is_on = bool(active)
+        was_on, self._attr_is_on = self._attr_is_on, bool(active)
+        if self._attr_is_on and not was_on:
+            self._watch.trigger_on()
+        elif was_on and not self._attr_is_on:  # Clip entsteht erst jetzt -> Liste neu lesen
+            self.hass.async_create_task(self._watch.async_refresh())
         if active and (self._source, self._type) not in [(e, t) for e, t in active]:
             self._source, self._type = active[0]
 
@@ -205,3 +222,31 @@ class ClipTrigger(BinarySensorEntity):
             "source_entity": self._source,
             "matrix_updated": self._updated,
         }
+
+
+class RecordingProblem(BinarySensorEntity):
+    """AN, wenn nach einem Auslöser zu lange kein Clip auf dem FTP ankommt (oder die Clip-Liste nicht erreichbar ist)."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "recording_problem"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, device: dr.DeviceEntry) -> None:
+        self._device = device
+        self._attr_unique_id = f"{DOMAIN}_{device.id}_recording_problem"
+        self._attr_device_info = DeviceInfo(identifiers=set(device.identifiers))
+        self.entity_id = f"binary_sensor.{object_id(device, 'aufnahme_problem')}"
+
+    async def async_added_to_hass(self) -> None:
+        fix_device(self.hass, self.entity_id, self._device.id)
+        self._watch = recording.get_watch(self.hass, self._device)
+        self.async_on_remove(async_dispatcher_connect(self.hass, recording.signal(self._device.id), self.async_write_ha_state))
+
+    @property
+    def is_on(self) -> bool:
+        return self._watch.reason is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self._watch.attrs

@@ -19,15 +19,24 @@
         "title": "Camera Center",
         "data": {
           "clip_base_url": "Clip storage base URL",
-          "keep_days": "Keep linked recordings (days)"
+          "keep_days": "Keep linked recordings (days)",
+          "clip_timeout_min": "Recording watchdog: alert after (minutes)"
         }
       }
     }
   },
   "entity": {
+    "sensor": {
+      "last_clip": {
+        "name": "Last clip"
+      }
+    },
     "binary_sensor": {
       "clip_trigger": {
         "name": "Clip trigger"
+      },
+      "recording_problem": {
+        "name": "Recording problem"
       }
     }
   }

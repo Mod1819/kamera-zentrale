@@ -19,15 +19,24 @@
         "title": "Kamera-Zentrale",
         "data": {
           "clip_base_url": "Basis-URL der Clip-Ablage",
-          "keep_days": "Verbund-Aufnahmen aufbewahren (Tage)"
+          "keep_days": "Verbund-Aufnahmen aufbewahren (Tage)",
+          "clip_timeout_min": "Clip-Wächter: Alarm nach (Minuten)"
         }
       }
     }
   },
   "entity": {
+    "sensor": {
+      "last_clip": {
+        "name": "Letzter Clip"
+      }
+    },
     "binary_sensor": {
       "clip_trigger": {
         "name": "Clip-Auslöser"
+      },
+      "recording_problem": {
+        "name": "Aufnahme-Problem"
       }
     }
   }

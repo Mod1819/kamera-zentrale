@@ -6,6 +6,11 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.14.0 (Aufnahme-Wächter)
+- Je Reolink-Kamera mit Clip-Auslöser: `sensor.<kamera>_letzter_clip` (Zeitstempel des neuesten Event-Clips aus der FTP-Autoindex-Liste; Attribute `file`, `clips_today`) und `binary_sensor.<kamera>_aufnahme_problem` (device_class `problem`).
+- Problem = AN, wenn der Clip-Auslöser vor mehr als `clip_timeout_min` Minuten (Option, Default 10) anging und seit (Auslösezeit − 60 s) kein neuer Clip existiert (`reason: kein_clip`) oder die Clip-Liste nicht erreichbar ist (`reason: clip_server_nicht_erreichbar`); Attribute `since`, `last_trigger`, `last_clip`. Nach HA-Neustart wird erst nach dem ersten Auslöser bewertet (kein Boot-Fehlalarm).
+- Prüfung alle 2 Minuten und sofort nach jedem Clip-Auslöser „off“. Logik als reine Funktion `recording.clip_problem(...)`.
+
 ### v0.13.0 (Erkennungs-Symbole je Clip + Filter)
 - Jeder Clip zeigt, was ihn ausgelöst hat: Person, Fahrzeug, Tier, Klingel oder nur Bewegung (neues Modul `events.py`: „on“-Zeitpunkte der Reolink-Erkennungssensoren aus der Recorder-History, Clip-Fenster [Start − 10 s, nächster Clip bzw. Start + 180 s, max. 600 s]; eine Abfrage je Kamera, 60 s Cache). `clips/list` und `clips/all` liefern `types` und `primary`. Ohne Recorder/Daten: `types = []` (Symbol „unbekannt“, Clip bleibt sichtbar).
 - Panel: Symbole neben der Uhrzeit (Kamera-Reiter, „Alle Aufnahmen“, Player-Kopfzeile), Person/Klingel mit Akzent-Balken, „nur Bewegung“ grau. Filter-Chips (Mehrfachauswahl, `kz_type_filter`) + Schalter „Nur Bewegung ausblenden“ (`kz_hide_motion`); Wischen im Player respektiert die Filter.

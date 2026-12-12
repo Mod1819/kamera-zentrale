@@ -3,6 +3,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -16,6 +18,12 @@ from custom_components.kamera_zentrale.const import SIGNAL_MATRIX
 from tests.test_init import _setup
 
 GET = "custom_components.kamera_zentrale.detection.async_get"
+
+
+@pytest.fixture(autouse=True)
+def _no_clip_server():
+    with patch("custom_components.kamera_zentrale.clips.list_clips", AsyncMock(return_value=[])):
+        yield
 
 
 def matrix(**ftp):

@@ -7,7 +7,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
 
-from .const import CONF_CLIP_BASE_URL, CONF_KEEP_DAYS, DEFAULT_CLIP_BASE_URL, DEFAULT_KEEP_DAYS, DOMAIN, NAME
+from .const import CONF_CLIP_BASE_URL, CONF_CLIP_TIMEOUT_MIN, CONF_KEEP_DAYS, DEFAULT_CLIP_BASE_URL, DEFAULT_CLIP_TIMEOUT_MIN, DEFAULT_KEEP_DAYS, DOMAIN, NAME
 
 
 def _schema(default: str) -> vol.Schema:
@@ -40,9 +40,11 @@ class KameraZentraleOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             return self.async_create_entry(data={
-                CONF_CLIP_BASE_URL: _clean(user_input[CONF_CLIP_BASE_URL]), CONF_KEEP_DAYS: user_input[CONF_KEEP_DAYS]})
+                CONF_CLIP_BASE_URL: _clean(user_input[CONF_CLIP_BASE_URL]), CONF_KEEP_DAYS: user_input[CONF_KEEP_DAYS],
+                CONF_CLIP_TIMEOUT_MIN: user_input[CONF_CLIP_TIMEOUT_MIN]})
         opts = self.config_entry.options
         current = opts.get(CONF_CLIP_BASE_URL, self.config_entry.data.get(CONF_CLIP_BASE_URL, DEFAULT_CLIP_BASE_URL))
         schema = _schema(current).extend({
-            vol.Required(CONF_KEEP_DAYS, default=opts.get(CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS)): vol.All(int, vol.Range(min=1, max=365))})
+            vol.Required(CONF_KEEP_DAYS, default=opts.get(CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS)): vol.All(int, vol.Range(min=1, max=365)),
+            vol.Required(CONF_CLIP_TIMEOUT_MIN, default=opts.get(CONF_CLIP_TIMEOUT_MIN, DEFAULT_CLIP_TIMEOUT_MIN)): vol.All(int, vol.Range(min=1, max=1440))})
         return self.async_show_form(step_id="init", data_schema=schema)
