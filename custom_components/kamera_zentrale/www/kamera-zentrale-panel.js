@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.15.0 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.15.1 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -426,6 +426,8 @@ class KameraZentralePanel extends HTMLElement {
       const on = st.state === "on";
       if (on) this._onset[ent.entity_id] = changed;
       const o = this._onset[ent.entity_id];
+      // „aus“ ohne selbst beobachtetes „an“ (z. B. HA-Neustart setzt last_changed neu) ist kein Auslöser
+      if (!on && !o) return;
       out.push({ camera_id: cam.id, camera_name: cam.name, on, changed, since: o && o <= changed ? o : changed, type: st.attributes.type });
     });
     return out;

@@ -6,6 +6,10 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.15.1
+- Fix: Nach einem HA-Neustart erschien fälschlich ein Platzhalter „Clip noch nicht da“ ohne echte Erkennung.
+
+
 ### v0.15.0 (Live-Aktualisierung der Aufnahmen)
 - Aufnahmen (Kamera-Reiter und „Alle Aufnahmen“) laden selbst nach, ohne HA neu zu laden: Platzhalter-Zeile in „Heute“ (Spinner, Auslösezeit, Typ-Symbol) – „Aufnahme läuft …“ solange der Clip-Auslöser an ist, „Wird verarbeitet …“ danach bis der Clip da ist, „Clip noch nicht da“ (grau, ohne Spinner), wenn der Auslöser seit > 5 min ohne Clip ist. Sie erscheint, wenn der Auslöser an ist oder vor < 3 min wechselte und kein Clip mit Start ≥ Auslösezeit − 60 s existiert.
 - Nachladen alle 10 s mit Platzhalter, sonst alle 60 s (nur bei sichtbarer Seite); sofort bei Rückkehr in die Seite und bei Zustandswechsel eines Clip-Auslösers. Scrollposition bleibt, neue Clips leuchten 2 s auf.
