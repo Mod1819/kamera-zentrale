@@ -6,6 +6,12 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.15.0 (Live-Aktualisierung der Aufnahmen)
+- Aufnahmen (Kamera-Reiter und „Alle Aufnahmen“) laden selbst nach, ohne HA neu zu laden: Platzhalter-Zeile in „Heute“ (Spinner, Auslösezeit, Typ-Symbol) – „Aufnahme läuft …“ solange der Clip-Auslöser an ist, „Wird verarbeitet …“ danach bis der Clip da ist, „Clip noch nicht da“ (grau, ohne Spinner), wenn der Auslöser seit > 5 min ohne Clip ist. Sie erscheint, wenn der Auslöser an ist oder vor < 3 min wechselte und kein Clip mit Start ≥ Auslösezeit − 60 s existiert.
+- Nachladen alle 10 s mit Platzhalter, sonst alle 60 s (nur bei sichtbarer Seite); sofort bei Rückkehr in die Seite und bei Zustandswechsel eines Clip-Auslösers. Scrollposition bleibt, neue Clips leuchten 2 s auf.
+- Runder Aktualisieren-Knopf neben dem Sortier-Umschalter (dreht beim Laden); Pull-to-Refresh per Touch am Listenanfang (> 70 px).
+- Logik als reine Funktionen `pendingClips(triggers, clips, now)` und `refreshInterval(pending, visible)`.
+
 ### v0.14.0 (Aufnahme-Wächter)
 - Je Reolink-Kamera mit Clip-Auslöser: `sensor.<kamera>_letzter_clip` (Zeitstempel des neuesten Event-Clips aus der FTP-Autoindex-Liste; Attribute `file`, `clips_today`) und `binary_sensor.<kamera>_aufnahme_problem` (device_class `problem`).
 - Problem = AN, wenn der Clip-Auslöser vor mehr als `clip_timeout_min` Minuten (Option, Default 10) anging und seit (Auslösezeit − 60 s) kein neuer Clip existiert (`reason: kein_clip`) oder die Clip-Liste nicht erreichbar ist (`reason: clip_server_nicht_erreichbar`); Attribute `since`, `last_trigger`, `last_clip`. Nach HA-Neustart wird erst nach dem ersten Auslöser bewertet (kein Boot-Fehlalarm).

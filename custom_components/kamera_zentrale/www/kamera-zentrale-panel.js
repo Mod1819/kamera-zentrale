@@ -1,4 +1,4 @@
-/* Kamera-Zentrale – Panel v0.12.3 (iOS/macOS Design)
+/* Kamera-Zentrale – Panel v0.15.0 (iOS/macOS Design)
  * Daten: WebSocket kamera_zentrale/cameras/list + clips/list + detection/get|set + links/*, Werte live aus hass.states,
  * Schreiben über normale HA-Dienste (hass.callService); Erkennungs-Matrix über detection/set (Admin).
  */
@@ -121,6 +121,37 @@ function groupByDay(clips, oldest) {
   const grouped = {};
   sorted.forEach((x) => { (grouped[fmtDate(x.time)] ||= []).push(x); });
   return grouped;
+}
+/** Platzhalter „Aufnahme läuft“ (reine Funktion). triggers = [{camera_id, camera_name, on, changed, since, type}] (ms);
+ *  clips = Clips mit time (lokales ISO) und optional camera_id (ohne: gilt für jede Kamera).
+ *  Sichtbar, wenn Auslöser an ODER vor < 10 min gewechselt, und noch kein Clip mit Start ≥ since − 60 s existiert.
+ *  state: recording (an) | processing (aus) | stale (Auslöser seit > 5 min ohne Clip). */
+const PEND_SHOW_MS = 10 * 60000, PEND_STALE_MS = 5 * 60000, PEND_LEAD_MS = 60000;
+function pendingClips(triggers, clips, now) {
+  const out = [];
+  (triggers || []).forEach((t) => {
+    const since = t.since ?? t.changed;
+    if (!(t.on || now - t.changed < PEND_SHOW_MS)) return;
+    const has = (clips || []).some((c) => (c.camera_id == null || c.camera_id === t.camera_id) && Date.parse(c.time) >= since - PEND_LEAD_MS);
+    if (has) return;
+    out.push({ camera_id: t.camera_id, camera_name: t.camera_name, since, type: t.type, on: !!t.on,
+      state: now - since > PEND_STALE_MS ? "stale" : t.on ? "recording" : "processing" });
+  });
+  return out.sort((a, b) => b.since - a.since);
+}
+/** Nachlade-Intervall in ms: sichtbar + Platzhalter 10 s, sichtbar sonst 60 s, unsichtbar nie (null). */
+function refreshInterval(pending, visible) {
+  if (!visible) return null;
+  return (Array.isArray(pending) ? pending.length : pending) ? 10000 : 60000;
+}
+/** Nächster scrollbarer Vorfahre (auch über Shadow-Grenzen). */
+function scrollParent(el) {
+  for (let n = el; n; n = n.parentElement || (n.getRootNode && n.getRootNode().host)) {
+    if (n.nodeType !== 1) continue;
+    const o = getComputedStyle(n).overflowY;
+    if ((o === "auto" || o === "scroll") && n.scrollHeight > n.clientHeight) return n;
+  }
+  return document.scrollingElement;
 }
 /** Übersicht: nur nicht ausgeblendete Kameras. */
 function visibleCameras(cams) { return (cams || []).filter((c) => !c.hidden); }
@@ -352,9 +383,15 @@ class KameraZentralePanel extends HTMLElement {
     this._clipNote = "";
     this._thumbs = new Map(); // "ordner|datei|quelle" -> {url, t}
     this._all = null; // "Alle Aufnahmen": {clips, errors} | {error}
+    this._onset = {}; // Auslöser-Entität -> Zeitpunkt des letzten „on“ (ms)
+    this._trigSig = null; // Signatur der Clip-Auslöser (Änderung -> sofort nachladen)
+    this._lastLoad = 0;
+    this._hot = new Map(); // neue Clips: Dateiname -> Ablauf der Hervorhebung (ms)
+    this._refreshing = false;
     this._onVis = () => {
       if (document.hidden) { this._ptzEnd(true); clearTimeout(this._atTimer); this._liveStop(); }
       else {
+        this._autoReload(true);
         if (this._at && this._at.state === "wait") this._atPoll();
         if (this._cam && this._tab === "live") this._mountStream();
       }
@@ -365,16 +402,134 @@ class KameraZentralePanel extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (first) this._load();
-    else this._updateValues();
+    else {
+      this._updateValues();
+      const sig = this._trigSignature();
+      if (this._trigSig !== null && sig !== this._trigSig) this._autoReload(true);
+      this._trigSig = sig;
+    }
+  }
+
+  // ---------- Live-Aktualisierung der Aufnahmen (v0.15.0) ----------
+
+  _clipView() { return this._page === "all" || (this._cam && this._tab === "aufnahmen" && !this._page); }
+
+  /** Clip-Auslöser je Kamera aus hass.states -> Eingabe für pendingClips. */
+  _triggers() {
+    const out = [];
+    (this._cameras || []).forEach((cam) => {
+      const ent = cam.groups.flatMap((g) => g.entities).find((e) => e.translation_key === "clip_trigger");
+      const st = ent && this._hass && this._hass.states[ent.entity_id];
+      if (!st || st.state === "unavailable" || st.state === "unknown") return;
+      const changed = Date.parse(st.last_changed);
+      if (!(changed > 0)) return;
+      const on = st.state === "on";
+      if (on) this._onset[ent.entity_id] = changed;
+      const o = this._onset[ent.entity_id];
+      out.push({ camera_id: cam.id, camera_name: cam.name, on, changed, since: o && o <= changed ? o : changed, type: st.attributes.type });
+    });
+    return out;
+  }
+
+  _trigSignature() { return this._triggers().map((t) => `${t.camera_id}:${t.on}:${t.changed}`).join("|"); }
+
+  /** Platzhalter für die gerade angezeigte Ansicht (Kamera-Reiter: nur diese Kamera; „Alle“: Auswahl). */
+  _pending() {
+    if (!this._clipView()) return [];
+    let trig = this._triggers(), clips;
+    if (this._page === "all") {
+      const sel = this._allSel();
+      trig = this._allVerbund() ? [] : trig.filter((t) => !sel.length || sel.includes(t.camera_id));
+      clips = (this._all && this._all.clips) || [];
+    } else {
+      trig = trig.filter((t) => t.camera_id === this._cam);
+      clips = (this._clips && this._clips.clips) || [];
+    }
+    if (!trig.length || (this._page === "all" ? !this._all || this._all.error : !this._clips || this._clips.error)) return [];
+    return pendingClips(trig, clips, Date.now());
+  }
+
+  /** Timer-Tick (alle 2 s): nachladen, wenn das Intervall abgelaufen ist; force = sofort (aber nur bei Sichtbarkeit). */
+  _autoReload(force = false) {
+    if (!this._hass || !this._clipView()) return;
+    const iv = refreshInterval(this._pending(), !document.hidden);
+    if (iv === null) return;
+    if (force || Date.now() - this._lastLoad >= iv) this._reload();
+  }
+
+  /** Stilles Nachladen ohne Lade-Zustand; Scrollposition bleibt, neue Clips werden kurz hervorgehoben. */
+  async _reload() {
+    if (this._reloading || !this._clipView()) return;
+    this._reloading = true;
+    this._setSpin(true);
+    const all = this._page === "all", cam = this._cam;
+    try {
+      const res = all ? await this._hass.callWS({ type: `${DOMAIN}/clips/all` })
+        : await this._hass.callWS({ type: `${DOMAIN}/clips/list`, camera_id: cam });
+      if (all !== (this._page === "all") || (!all && cam !== this._cam)) return; // Ansicht gewechselt
+      const old = all ? this._all : this._clips;
+      const names = (r) => ((r && r.clips) || []).map((x) => x.filename).join("|");
+      const oldSet = new Set(((old && old.clips) || []).map((x) => x.filename));
+      const fresh = ((res && res.clips) || []).filter((x) => !oldSet.has(x.filename));
+      const changed = names(old) !== names(res);
+      const sig = this._pendSig();
+      if (all) this._all = res; else this._clips = res;
+      if (old && !old.error) fresh.forEach((x) => this._hot.set(x.filename, Date.now() + 2000));
+      if (changed || sig !== this._pendSig()) this._renderKeepScroll();
+      setTimeout(() => this.shadowRoot.querySelectorAll("li.new").forEach((li) => {
+        if (!(this._hot.get(li.dataset.clip) > Date.now())) li.classList.remove("new");
+      }), 2100);
+    } catch (e) { /* nächster Versuch beim nächsten Tick */ }
+    finally { this._lastLoad = Date.now(); this._reloading = false; this._setSpin(false); }
+  }
+
+  _pendSig() { return this._pending().map((p) => `${p.camera_id}:${p.state}:${p.since}`).join("|"); }
+
+  _setSpin(on) {
+    this._refreshing = on;
+    this.shadowRoot.querySelectorAll("[data-refresh]").forEach((b) => b.classList.toggle("spin", on));
+  }
+
+  /** Pull-to-Refresh (Touch): am Listenanfang > 70 px herunterziehen. Passive Listener, scrollt HA weiter normal. */
+  _ptrInit() {
+    let y0 = null;
+    const root = this.shadowRoot;
+    const start = (e) => {
+      const sc = scrollParent(this);
+      y0 = this._clipView() && e.touches.length === 1 && (!sc || sc.scrollTop <= 0) ? e.touches[0].clientY : null;
+    };
+    const move = (e) => {
+      if (y0 === null || !e.touches.length) return;
+      if (e.touches[0].clientY - y0 > 70) { y0 = null; this._reload(); }
+    };
+    const end = () => { y0 = null; };
+    root.addEventListener("touchstart", start, { passive: true });
+    root.addEventListener("touchmove", move, { passive: true });
+    root.addEventListener("touchend", end, { passive: true });
+    return () => { root.removeEventListener("touchstart", start); root.removeEventListener("touchmove", move); root.removeEventListener("touchend", end); };
+  }
+
+  /** Neu rendern, ohne dass sichtbare Zeilen springen (neue Clips schieben Inhalt nach unten). */
+  _renderKeepScroll() {
+    const root = this.shadowRoot, sc = scrollParent(this);
+    const rows = [...root.querySelectorAll("li[data-clip]")];
+    const ref = sc && rows.find((li) => li.getBoundingClientRect().top >= 0);
+    const key = ref && `${ref.dataset.folder}|${ref.dataset.clip}|${ref.dataset.src}`, top = ref && ref.getBoundingClientRect().top;
+    this._render();
+    if (!key) return;
+    const li = [...root.querySelectorAll("li[data-clip]")].find((x) => `${x.dataset.folder}|${x.dataset.clip}|${x.dataset.src}` === key);
+    if (li) sc.scrollTop += li.getBoundingClientRect().top - top;
   }
 
   connectedCallback() {
-    this._timer = setInterval(() => this._refreshImages(), REFRESH_MS);
+    this._timer = setInterval(() => { this._refreshImages(); this._autoReload(); }, REFRESH_MS);
+    this._ptr = this._ptrInit();
     document.addEventListener("visibilitychange", this._onVis);
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    this._ptr && this._ptr();
     document.removeEventListener("visibilitychange", this._onVis);
     this._ptzEnd(true);
     clearTimeout(this._atTimer);
@@ -461,6 +616,7 @@ class KameraZentralePanel extends HTMLElement {
     } catch (e) {
       this._clips = { error: e.message || String(e) };
     }
+    this._lastLoad = Date.now();
     this._render();
   }
 
@@ -600,6 +756,7 @@ class KameraZentralePanel extends HTMLElement {
     } catch (e) {
       this._all = { error: e.message || String(e) };
     }
+    this._lastLoad = Date.now();
     this._render();
   }
 
@@ -621,18 +778,41 @@ class KameraZentralePanel extends HTMLElement {
       cams.map((c) => chip(`data-all-cam="${esc(c.id)}"`, c.name, sel.includes(c.id), this._camColor(c.id))).join("")}${
       chip("data-all-verbund", "Nur Verbund", onlyV)}</div>`;
     const oldest = this._sortOldest();
-    const sortBar = `<div class="seg sort-seg"><button class="${oldest ? "" : "act"}" data-sort="new">Neueste zuerst</button><button class="${oldest ? "act" : ""}" data-sort="old">Älteste zuerst</button></div>`;
+    const sortBar = this._sortBar(oldest);
     const shown = this._allShown();
     const errs = (a.errors || []).map((e) => {
       const c = (this._cameras || []).find((k) => k.id === e.camera_id);
       return `<p class="err">${esc(c ? c.name : e.camera_id)}: ${esc(e.message)}</p>`;
     }).join("");
     const grouped = groupByDay(shown, oldest);
-    const list = shown.length ? Object.keys(grouped).map((day) => {
-      const rows = grouped[day].map((x) => this._clipRow(x, x.folder, true)).join("");
-      return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${rows}</ul></div>`;
-    }).join("") : `<p class="muted">Keine Aufnahmen.</p>`;
+    const pend = this._pending();
+    const list = shown.length || pend.length ? this._dayList(grouped, pend, oldest, (x) => this._clipRow(x, x.folder, true), true) : `<p class="muted">Keine Aufnahmen.</p>`;
     return `${head}${chips}${this._typeBar()}${sortBar}${errs}<div class="clips-container">${list}</div>`;
+  }
+
+  _sortBar(oldest) {
+    return `<div class="sortrow"><div class="seg sort-seg"><button class="${oldest ? "" : "act"}" data-sort="new">Neueste zuerst</button><button class="${oldest ? "act" : ""}" data-sort="old">Älteste zuerst</button></div><button class="refresh-btn${this._refreshing ? " spin" : ""}" data-refresh aria-label="Aktualisieren" title="Aktualisieren"><ha-icon icon="mdi:refresh"></ha-icon></button></div>`;
+  }
+
+  /** Platzhalter-Zeile „Aufnahme läuft“ / „Wird verarbeitet“ / „Clip noch nicht da“. */
+  _pendRow(p, withCam) {
+    const txt = { recording: "Aufnahme läuft …", processing: "Wird verarbeitet …", stale: "Clip noch nicht da" }[p.state];
+    const pill = withCam ? `<span class="cam-pill" style="background:${this._camColor(p.camera_id)}">${esc(p.camera_name)}</span>` : "";
+    const time = fmtTime(new Date(p.since).toISOString()).split(" ")[1];
+    return `<li class="pend${p.state === "stale" ? " stale" : ""}"><span class="thumb">${p.state === "stale" ? `<ha-icon icon="mdi:video-off-outline"></ha-icon>` : `<span class="pspin"></span>`}</span><span class="clip-info"><span class="trow"><span class="time">${esc(time)}</span><span class="ticons">${this._typeIcons(p.type ? [p.type] : [])}</span></span><span class="clip-tags">${pill}</span><span class="file">${txt}</span></span></li>`;
+  }
+
+  /** Tagesgruppen als HTML; Platzhalter stehen in „Heute“ an der „neuesten“ Position (Anfang bzw. Ende). */
+  _dayList(grouped, pend, oldest, rowOf, withCam) {
+    const today = fmtDate(new Date().toISOString());
+    const prow = pend.map((p) => this._pendRow(p, withCam)).join("");
+    const keys = Object.keys(grouped);
+    if (pend.length && !keys.includes(today)) { if (oldest) keys.push(today); else keys.unshift(today); }
+    return keys.map((day) => {
+      const rows = (grouped[day] || []).map(rowOf).join("");
+      const body = day === today && pend.length ? (oldest ? rows + prow : prow + rows) : rows;
+      return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${body}</ul></div>`;
+    }).join("");
   }
 
   /** Eine Clip-Zeile (Vorschaubild, Uhrzeit, optional Kamera-Pille, Verbund-Badge). */
@@ -642,7 +822,8 @@ class KameraZentralePanel extends HTMLElement {
     const pill = withCam ? `<span class="cam-pill" style="background:${this._camColor(x.camera_id)}">${esc(x.camera_name)}</span>` : "";
     const act = x.filename === this._clipName && src === (this._clipSource || "ftp") && folder === this._clipFolder;
     const it = iconTypes(x.types), cls = it.includes("visitor") || it.includes("people") ? " hl" : it.length === 1 && it[0] === "md" ? " mo" : "";
-    return `<li class="${act ? "act" : ""}${cls}" data-clip="${esc(x.filename)}" data-src="${src}" data-folder="${esc(folder)}">${this._thumbHtml(x, folder)}<span class="clip-info"><span class="trow"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span><span class="ticons">${this._typeIcons(x.types)}</span></span><span class="clip-tags">${pill}${badge}</span>${withCam ? "" : `<span class="file">${esc(x.filename)}</span>`}</span></li>`;
+    const nw = this._hot.get(x.filename) > Date.now() ? " new" : "";
+    return `<li class="${act ? "act" : ""}${cls}${nw}" data-clip="${esc(x.filename)}" data-src="${src}" data-folder="${esc(folder)}">${this._thumbHtml(x, folder)}<span class="clip-info"><span class="trow"><span class="time">${esc(fmtTime(x.time).split(" ")[1])}</span><span class="ticons">${this._typeIcons(x.types)}</span></span><span class="clip-tags">${pill}${badge}</span>${withCam ? "" : `<span class="file">${esc(x.filename)}</span>`}</span></li>`;
   }
 
   // ---------- Player (v0.11.1): persistentes Overlay in #player-host ----------
@@ -1540,14 +1721,9 @@ class KameraZentralePanel extends HTMLElement {
     const oldest = this._sortOldest();
     const shown = this._typed(c.clips);
     const grouped = groupByDay(shown, oldest);
-    const days = Object.keys(grouped);
-    const sortBar = c.clips.length ? `<div class="seg sort-seg"><button class="${oldest ? "" : "act"}" data-sort="new">Neueste zuerst</button><button class="${oldest ? "act" : ""}" data-sort="old">Älteste zuerst</button></div>` : "";
-    const list = shown.length
-      ? days.map((day) => {
-        const clips = grouped[day].map((x) => this._clipRow(x, c.folder, false)).join("");
-        return `<div class="day-group"><h3>${day}</h3><ul class="clips-list">${clips}</ul></div>`;
-      }).join("")
-      : `<p class="muted">Keine Aufnahmen.</p>`;
+    const sortBar = this._sortBar(oldest);
+    const pend = this._pending();
+    const list = shown.length || pend.length ? this._dayList(grouped, pend, oldest, (x) => this._clipRow(x, c.folder, false), false) : `<p class="muted">Keine Aufnahmen.</p>`;
     return `${c.clips.length ? this._typeBar() : ""}${sortBar}<div class="clips-container">${list}</div>`;
   }
 
@@ -1785,6 +1961,7 @@ class KameraZentralePanel extends HTMLElement {
       this._render();
     }));
     $("img[data-thumb]", (el) => el.addEventListener("error", () => { el.style.display = "none"; }));
+    $("[data-refresh]", (el) => el.addEventListener("click", () => this._reload()));
     $("[data-sort]", (el) => el.addEventListener("click", () => { try { localStorage.setItem("kz_sort", el.dataset.sort); } catch (e) { /* egal */ } this._render(); }));
     $("[data-at-cancel]", (el) => el.addEventListener("click", () => { this._atStop(); this._render(); }));
     $("[data-at-view]", (el) => el.addEventListener("click", () => {
@@ -2321,6 +2498,18 @@ const STYLE = `
   .ti-md, .ti.unk { color: gray; }
   .ti-md { opacity: 0.5; }
   .clips-list li.act .ti { color: #fff; }
+  .sortrow { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; }
+  .sortrow .sort-seg { flex: 1; margin: 0; }
+  .refresh-btn { flex: none; width: 36px; height: 36px; border-radius: 50%; border: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    background: var(--secondary-background-color, rgba(127,127,127,.15)); color: var(--primary-text-color, inherit); }
+  .refresh-btn ha-icon { --mdc-icon-size: 20px; }
+  .refresh-btn.spin ha-icon { animation: spin .8s linear infinite; }
+  .clips-list li.pend { cursor: default; }
+  .clips-list li.pend .file { color: var(--primary-color, #0a84ff); font-weight: 600; }
+  .clips-list li.pend.stale .file { color: gray; font-weight: 400; }
+  .pspin { width: 26px; height: 26px; border-radius: 50%; border: 3px solid rgba(127,127,127,.35); border-top-color: var(--primary-color, #0a84ff); animation: spin .8s linear infinite; }
+  .clips-list li.new { animation: newclip 2s ease-out; }
+  @keyframes newclip { from { background: rgba(10,132,255,.25); } to { background: transparent; } }
   .clips-list li.hl { box-shadow: inset 3px 0 0 var(--primary-color, #0a84ff); }
   .clips-list li.mo .time { color: gray; }
   .clips-list li.act.mo .time { color: #fff; }

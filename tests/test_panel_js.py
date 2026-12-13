@@ -334,3 +334,71 @@ def test_filter_by_types():
     assert run(["md"], False) == "um"
     assert run([], False) == "u"                            # nur unbekannt
     assert run(["vehicle"], False) == "uv"
+
+
+def _js(expr):
+    import json
+    prog = (
+        "const vm=require('vm'),fs=require('fs');const c=vm.createContext({HTMLElement:class{},"
+        "customElements:{define(){}},location:{search:''},URLSearchParams});"
+        f"vm.runInContext(fs.readFileSync({json.dumps(str(JS))},'utf8'),c);"
+        f"console.log(JSON.stringify(vm.runInContext({json.dumps(expr)},c)));"
+    )
+    r = subprocess.run(["node", "-e", prog], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+NOW = 1_800_000_000_000
+
+
+def _iso(ms):
+    """Lokale ISO-Zeit wie die Clip-Liste (naiv); Date.parse liest sie wieder als lokale Zeit."""
+    return _js(f"(d=>new Date({ms}-d.getTimezoneOffset()*60000).toISOString().slice(0,19))(new Date({ms}))")
+
+
+def _pend(triggers, clips):
+    import json
+    return _js(f"pendingClips({json.dumps(triggers)},{json.dumps(clips)},{NOW})")
+
+
+def _t(cam="a", on=True, ago=10_000, since_ago=None, type_="people"):
+    return {"camera_id": cam, "camera_name": cam.upper(), "on": on, "changed": NOW - ago,
+            "since": NOW - (since_ago if since_ago is not None else ago), "type": type_}
+
+
+def test_pending_on():
+    p = _pend([_t()], [])
+    assert len(p) == 1 and p[0]["state"] == "recording" and p[0]["type"] == "people"
+
+
+def test_pending_off_without_clip():
+    p = _pend([_t(on=False, ago=60_000, since_ago=90_000)], [])
+    assert [x["state"] for x in p] == ["processing"]
+
+
+def test_pending_off_with_clip():
+    clip = {"time": _iso(NOW - 90_000 - 30_000), "camera_id": "a"}  # Start 30 s vor Auslösung (< 60 s Vorlauf)
+    assert _pend([_t(on=False, ago=60_000, since_ago=90_000)], [clip]) == []
+    old = {"time": _iso(NOW - 90_000 - 120_000), "camera_id": "a"}  # zu alt -> kein Treffer
+    assert len(_pend([_t(on=False, ago=60_000, since_ago=90_000)], [old])) == 1
+
+
+def test_pending_expired_and_stale():
+    assert _pend([_t(on=False, ago=10 * 60_000 + 1_000)], []) == []  # vor > 10 min aus
+    p = _pend([_t(on=False, ago=181_000)], [])  # vor 3 min aus: noch sichtbar (bis 10 min)
+    assert [x["state"] for x in p] == ["processing"]
+    p = _pend([_t(on=False, ago=6 * 60_000)], [])  # aus, > 5 min seit Auslösung, kein Clip
+    assert [x["state"] for x in p] == ["stale"]
+    p = _pend([_t(on=True, ago=6 * 60_000)], [])  # > 5 min an, kein Clip
+    assert p[0]["state"] == "stale"
+
+
+def test_pending_multiple_cameras():
+    clip = {"time": _iso(NOW - 5_000), "camera_id": "b"}
+    p = _pend([_t("a", ago=20_000), _t("b", ago=10_000), _t("c", on=False, ago=11 * 60_000)], [clip])
+    assert [x["camera_id"] for x in p] == ["a"]  # b hat Clip, c > 10 min aus, abgelaufen
+
+
+def test_refresh_interval():
+    assert _js("[refreshInterval([1],true),refreshInterval([],true),refreshInterval([1],false),refreshInterval(0,false)]") == [10000, 60000, None, None]
