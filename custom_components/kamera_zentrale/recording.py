@@ -18,7 +18,7 @@ from .const import CONF_CLIP_TIMEOUT_MIN, DEFAULT_CLIP_TIMEOUT_MIN, DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 CHECK_INTERVAL = timedelta(minutes=2)
-GRACE = timedelta(seconds=60)  # Clip darf bis 60 s vor dem Auslöser beginnen (Pre-Record)
+GRACE = timedelta(minutes=5)  # Clip darf bis 5 Min. vor dem (letzten) Auslöser beginnen – lange Aufnahmen decken Folge-Auslöser ab
 NO_CLIP = "kein_clip"
 NO_SERVER = "clip_server_nicht_erreichbar"
 

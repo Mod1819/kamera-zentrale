@@ -6,6 +6,10 @@ Sie baut keine eigene Kameraverbindung auf, sondern nutzt die Entitäten der off
 
 ## Funktionen
 
+### v0.15.2
+- Aufnahme-Wächter: kein Fehlalarm mehr, wenn eine laufende lange Aufnahme spätere Auslöser abdeckt (Toleranz 5 Min.).
+
+
 ### v0.15.1
 - Fix: Nach einem HA-Neustart erschien fälschlich ein Platzhalter „Clip noch nicht da“ ohne echte Erkennung.
 

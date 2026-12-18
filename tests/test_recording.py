@@ -22,8 +22,8 @@ def test_clip_problem_edges():
     assert clip_problem(T, None, now, TO, True) is None  # genau Timeout: noch kein Problem
     assert clip_problem(T, None, now + timedelta(seconds=1), TO, True) == NO_CLIP
     late = now + timedelta(seconds=1)
-    assert clip_problem(T, T - timedelta(seconds=60), late, TO, True) is None  # Grenze: Auslöser − 60 s
-    assert clip_problem(T, T - timedelta(seconds=61), late, TO, True) == NO_CLIP
+    assert clip_problem(T, T - timedelta(minutes=5), late, TO, True) is None  # Grenze: Auslöser − 5 min
+    assert clip_problem(T, T - timedelta(minutes=5, seconds=1), late, TO, True) == NO_CLIP
     assert clip_problem(T, T + timedelta(minutes=1), late, TO, True) is None
     assert clip_problem(T, T, T, TO, False) == NO_SERVER
 
